@@ -110,7 +110,9 @@ export default class Tabs extends View {
   render() {
     const t = theme();
     const space = spaces().find(p => p.active);
-    const shown = space?.tabs ?? [];
+    // A settled tab is put away but still running: hidden here until it is shown again,
+    // and always visible while active so settling the current tab cannot trap the person.
+    const shown = (space?.tabs ?? []).filter(tab => !tab.settled || tab.active);
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);

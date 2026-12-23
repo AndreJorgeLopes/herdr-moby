@@ -84,6 +84,10 @@ function items(p, git) {
         ["Note…", "note", { space: tg.id }],
         ["Move to folder…", "move-folder", { space: tg.id }],
         ...(tg.id ? [shared("hibernate.sleeping")?.[tg.id] ? ["Wake space", "hibernate", { action: "wake", space: tg.id }] : ["Sleep space", "hibernate", { action: "sleep", space: tg.id }]] : []),
+        // Settled tabs left the strip; this brings every one of them back.
+        ...(settledIn(tg.id).length
+          ? [[`Bring back ${settledIn(tg.id).length} settled tab${settledIn(tg.id).length === 1 ? "" : "s"}`, "zz.unsettle-all", { space: tg.id }]]
+          : []),
         // A worktree space closes by removing its worktree (the dialog checks for unsaved work first).
         git === "linked" ? ["Close & remove worktree", "worktree", { space: tg.id, action: "remove" }] : ["Close", "space.close", { id: tg.id }],
       ];
@@ -102,10 +106,13 @@ function items(p, git) {
 
 const closes = (it) => it[0].startsWith("Close");
 
+// Tabs put away with tab.settle: still running, out of the strip.
+const settledIn = (space) => (spaces().find((s) => s.id === space)?.tabs ?? []).filter((c) => c.settled);
+
 function menuIcon(it) {
   const command = it[1];
   if (command === "hibernate") return `mods/hibernate/${it[2].action === "wake" ? "sun" : "moon"}.svg`;
-  const name = closes(it) ? "x" : command === "tab.settle" ? "archive" : command === "zz.mark-unread" ? "circle-check" : command === "terminal.pin" ? "pin" : command === "pane.focus" ? "terminal" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "move-folder" ? "folder" : command === "note" ? "file-text" : command === "app.help" ? "terminal" : command === "app.theme" || command === "project-settings" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
+  const name = closes(it) ? "x" : command === "tab.settle" || command === "zz.unsettle-all" ? "archive" : command === "zz.mark-unread" ? "circle-check" : command === "terminal.pin" ? "pin" : command === "pane.focus" ? "terminal" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "move-folder" ? "folder" : command === "note" ? "file-text" : command === "app.help" ? "terminal" : command === "app.theme" || command === "project-settings" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -150,6 +157,7 @@ export default class Menu extends View {
         props: { view: "groups", mode: "move", key, name: s?.name, machine: s?.machine ?? null } });
     }
     else if (it[1] === "note") openOverlay({ mod: "better-sidebar", kind: "dialog", width: 460, height: 290, props: { view: "note", space: it[2].space } });
+    else if (it[1] === "zz.unsettle-all") for (const c of settledIn(it[2]?.space)) run("tab.unsettle", { id: c.id });
     else if (it[1] === "zz.mark-unread") {
       // The app has no read flag: this list is the unread state, until the row is opened.
       const address = it[2]?.address ?? panes().find((p) => p.tab === it[2]?.tab)?.terminal;
