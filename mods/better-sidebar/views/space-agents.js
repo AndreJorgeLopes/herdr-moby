@@ -5,6 +5,7 @@ import { h_flex } from "gpui-base";
 import { agents, terminals, focused, spaces, run, shared, setShared, openOverlay } from "herdr";
 import { TEXT, Icon } from "./ui.js";
 import { RANK, kidStatus, duration, icon, agentLabel, statusMark, fresh, unread, markRead } from "./agents.js";
+import { faced } from "./faces.js";
 
 // The same right-click menu the Agents panel opens, so a row behaves the same in both places.
 function rowMenu(a, space) {
@@ -165,7 +166,7 @@ export class SpaceAgents {
 
   name(a) {
     const label = this.label(a);
-    return /^\d+$/.test(label) ? a.program?.name || label : label;
+    return faced(/^\d+$/.test(label) ? a.program?.name || label : label);
   }
 
   agentRow(a, subs, t, indent) {

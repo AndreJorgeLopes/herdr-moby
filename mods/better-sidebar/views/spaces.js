@@ -33,6 +33,7 @@ import { noteOf, openNote } from "./notes.js";
 import { SpaceAgents, inlineAgents, setInlineAgents } from "./space-agents.js";
 import { ORDER_KEY } from "./space-nav.js";
 import { readGroups, groupTint, isFolded, setFold, toggleFold, fileUnder, newGroupWith, openNameDialog, openProjectPicker, openGroupMenu } from "./groups.js";
+import { faced } from "./faces.js";
 
 const CARD_DELAY_MS = 450;
 const CARD_CLOSE_MS = 250;
@@ -42,7 +43,7 @@ const repoRoot = (g) => JSON.parse(g.repo)[1].replace(/\/\.git\/?$/, "");
 // A project's own settings (project-settings mod): display name and icon, keyed by machine and main checkout.
 const projectOf = (w, g) => (g?.repo ? (shared("projects.settings") ?? {})[JSON.stringify([w.machine ?? null, repoRoot(g)])] ?? null : null);
 // The name a row shows: a space you named keeps it; a project's main checkout shows its display name.
-const shownName = (w, g) => (!w.named && g && !g.linked && projectOf(w, g)?.name) || w.name;
+const shownName = (w, g) => faced((!w.named && g && !g.linked && projectOf(w, g)?.name) || w.name);
 const rowHeight = ({ tree }) => (tree ? 28 : 30);
 
 // Watches and terminal events handle most changes. Poll visible repositories
@@ -1341,8 +1342,7 @@ export class Spaces {
   // Press to select or start a drag; spaces only move within their machine.
   withDragging(row, w, i) {
     return row
-      .cursor_grab()
-      .when(this.dragging && this.pressed === i, (el) => el.cursor_grabbing())
+      .when(this.pressed === i, (el) => el.cursor_grabbing())
       .on_mouse_down("left", () => {
         this.pressed = i;
         this.over = i;

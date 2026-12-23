@@ -55,10 +55,12 @@ function items(p, git) {
     }
     case "tab":
       return [
-        ["Rename", "tab.rename", { id: tg.id }],
+        ["Rename", "my-tabs.rename-tab:" + tg.id, {}],
         // Settled: out of the tab strip and still running; it returns when its agent needs you.
-        ["Settle (put away, keeps running)", "tab.settle", { id: tg.id }],
-        ["Mark unread", "zz.mark-unread", { tab: tg.id }],
+        ["Settle tab", "tab.settle", { id: tg.id }],
+        [(isUnread(tg.id) ? "Mark as read" : "Mark as unread"), "zz.toggle-unread", { tab: tg.id }],
+        // Beta: the same terminal opens in the next space and this one closes.
+        ["Move to next space (beta)", "zz.move-space", { tab: tg.id, space: tg.space }],
         ["New tab", "tab.new", { space: tg.space }],
         // my-tabs checks it: the last tab of a worktree space removes the worktree instead.
         ["Close", `my-tabs.close-tab:${tg.id}`, {}],
@@ -66,11 +68,12 @@ function items(p, git) {
     case "agent":
       return [
         ["Open", "pane.focus", { pane: tg.pane }],
-        ["Mark unread", "zz.mark-unread", { address: tg.address }],
+        ["Fork session", "zz.fork", { pane: tg.pane }],
+        [(unread().includes(tg.address) ? "Mark as read" : "Mark as unread"), "zz.toggle-unread", { address: tg.address }],
         tg.pinned
           ? ["Unpin", "terminal.pin", { terminal: tg.address, pinned: false }]
           : ["Pin to the top", "terminal.pin", { terminal: tg.address, pinned: true }],
-        ["Settle its tab", "tab.settle", { id: tg.tab }],
+        ["Settle tab", "tab.settle", { id: tg.tab }],
         ["Close tab", `my-tabs.close-tab:${tg.tab}`, {}],
       ];
     case "space":
@@ -109,10 +112,32 @@ const closes = (it) => it[0].startsWith("Close");
 // Tabs put away with tab.settle: still running, out of the strip.
 const settledIn = (space) => (spaces().find((s) => s.id === space)?.tabs ?? []).filter((c) => c.settled);
 
+// The app keeps no read flag: this list is the unread state, cleared when a row is opened.
+const unread = () => shared("bs.unread") ?? [];
+const isUnread = (tab) => unread().includes(panes().find((p) => p.tab === tab)?.terminal);
+
+// omp-fork opens a copy of a session in its own tab, in the session's folder and profile.
+const fork = (pane) => {
+  const cwd = panes().find((p) => p.pane === pane)?.cwd;
+  void exec("omp-fork", [], cwd ? { cwd } : {});
+};
+
+// Beta: open the same terminal in the next space, then close this tab.
+const moveSpace = (tab, space) => {
+  const all = spaces();
+  const at = all.findIndex((s) => s.id === space);
+  const next = all[(at + 1) % all.length];
+  const pane = panes().find((p) => p.tab === tab);
+  const argv = terminals().find((t) => t.address === pane?.terminal)?.argv;
+  const name = all[at]?.tabs.find((c) => c.id === tab)?.name;
+  run("tab.new", { space: next.id, argv, folder: pane?.cwd ?? undefined, name, focus: false });
+  run("tab.close", { id: tab });
+};
+
 function menuIcon(it) {
   const command = it[1];
   if (command === "hibernate") return `mods/hibernate/${it[2].action === "wake" ? "sun" : "moon"}.svg`;
-  const name = closes(it) ? "x" : command === "tab.settle" || command === "zz.unsettle-all" ? "archive" : command === "zz.mark-unread" ? "circle-check" : command === "terminal.pin" ? "pin" : command === "pane.focus" ? "terminal" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "move-folder" ? "folder" : command === "note" ? "file-text" : command === "app.help" ? "terminal" : command === "app.theme" || command === "project-settings" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
+  const name = closes(it) ? "x" : command === "tab.settle" || command === "zz.unsettle-all" ? "archive" : command === "zz.fork" ? "git-branch" : command === "zz.move-space" ? "arrow-right" : command === "zz.toggle-unread" ? "circle-check" : command === "terminal.pin" ? "pin" : command === "pane.focus" ? "terminal" : command.endsWith(".rename") || command.startsWith("my-tabs.rename-tab") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "move-folder" ? "folder" : command === "note" ? "file-text" : command === "app.help" ? "terminal" : command === "app.theme" || command === "project-settings" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -158,10 +183,13 @@ export default class Menu extends View {
     }
     else if (it[1] === "note") openOverlay({ mod: "better-sidebar", kind: "dialog", width: 460, height: 290, props: { view: "note", space: it[2].space } });
     else if (it[1] === "zz.unsettle-all") for (const c of settledIn(it[2]?.space)) run("tab.unsettle", { id: c.id });
-    else if (it[1] === "zz.mark-unread") {
-      // The app has no read flag: this list is the unread state, until the row is opened.
+    else if (it[1] === "zz.fork") fork(it[2]?.pane);
+    else if (it[1] === "zz.move-space") moveSpace(it[2]?.tab, it[2]?.space);
+    else if (it[1] === "zz.toggle-unread") {
       const address = it[2]?.address ?? panes().find((p) => p.tab === it[2]?.tab)?.terminal;
-      if (address) setShared("bs.unread", [...new Set([...(shared("bs.unread") ?? []), address])]);
+      if (!address) return;
+      const list = unread();
+      setShared("bs.unread", list.includes(address) ? list.filter((x) => x !== address) : [...list, address]);
     }
     else if (it[1] === "hibernate") setShared("hibernate.request", { nonce: Date.now(), ...it[2] });
     else run(it[1], it[2]);

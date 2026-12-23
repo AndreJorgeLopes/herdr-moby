@@ -20,6 +20,7 @@ import {
   openOverlay,
 } from "herdr";
 import { findNode, hasSpacesView } from "./find-node.js";
+import { faced, sessionTitle } from "./faces.js";
 import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption } from "./ui.js";
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
@@ -39,13 +40,6 @@ function toggleSidebar() {
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 
-// omp puts its own prompt glyph and a spinner in front of the session title: "π > 📋 STAND: …".
-// The title is the part a person reads, so it keeps the emoji and loses only the glyph.
-const SESSION_PREFIX = /^[\s\u03c0\u2300-\u23ff\u2800-\u28ff]*[>›»]?\s*/u;
-export function sessionTitle(text) {
-  const raw = (text ?? "").trim();
-  return raw.replace(SESSION_PREFIX, "").trim() || raw;
-}
 
 export function lead(tab, all = panes()) {
   const mine = all.filter((p) => p.tab === tab.id && p.terminal);
@@ -63,15 +57,16 @@ export function title(tab, l) {
     !live.includes("@") &&
     live.toLowerCase() !== l?.program?.key;
   // An unnamed tab is called "1", "2" or after its program: the session title says more.
-  return (tab.name === prog || !tab.named) && telling ? live : tab.name;
+  return faced((tab.name === prog || !tab.named) && telling ? live : tab.name);
 }
 export const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 
-// A session that has said nothing for a week leaves the list, unless it needs you, is
-// pinned, or is the one you are looking at. "Show agents older than 7 days" turns it off.
+// A session that has said nothing for a week can leave the list, unless it needs you, is
+// pinned, or is the one you are looking at. The list shows them by default: the week only
+// puts their tab away (my-tabs settles it), it never deletes the session.
 export const HIDE_AFTER_DAYS = 7;
 export function fresh(a, now = Date.now()) {
-  if (shared("agents.show-old")) return true;
+  if (!shared("agents.hide-old")) return true;
   if (a.pinned || a.focused) return true;
   if (a.status === "working" || a.status === "blocked") return true;
   return now - (a.since ?? now) < HIDE_AFTER_DAYS * 86400000;
@@ -340,10 +335,10 @@ export class Agents {
         MenuOption({
           id: "ag-old",
           icon: "clock",
-          label: "Show agents older than 7 days",
-          selected: Boolean(shared("agents.show-old")),
+          label: "Hide agents older than 7 days",
+          selected: Boolean(shared("agents.hide-old")),
           onClick: (cx) => {
-            setShared("agents.show-old", !shared("agents.show-old"));
+            setShared("agents.hide-old", !shared("agents.hide-old"));
             cx.notify();
           },
         }),

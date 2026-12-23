@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings, exec, focused, nextCommand } from "herdr";
+import { h_flex, Input, InputState } from "gpui-base";
+import { spaces, panes, run, openOverlay, closeOverlay, props, theme, window, shared, layout, settings, exec, focused, nextCommand, terminals } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -16,6 +16,36 @@ const SESSION_PREFIX = /^[\s\u03c0\u2300-\u23ff\u2800-\u28ff]*[>›»]?\s*/u;
 const sessionTitle = (text) => {
   const raw = (text ?? "").trim();
   return raw.replace(SESSION_PREFIX, "").trim() || raw;
+};
+
+// A name the person did not write still gets a face, so a row is found by shape and not by word.
+// A name that already opens with an emoji keeps it.
+const HAS_EMOJI = /^[\p{Extended_Pictographic}]/u;
+const FACES = [
+  [/(template|whatsapp|message|msg)/i, "💬"],
+  [/(release|deploy|rollout|production|prod)/i, "🚀"],
+  [/(monitor|alert|datadog|radar|watch)/i, "🛰️"],
+  [/(diagnos|fix|debug|bug|error|fail|retention)/i, "🩺"],
+  [/(terraform|infra|schema|migration)/i, "🧱"],
+  [/(key|auth|token|secret|credential|sign)/i, "🔑"],
+  [/(test|spec|canary|verify|qa)/i, "🧪"],
+  [/(plan|spike|doc|write|draft)/i, "📄"],
+  [/(review|thread|mr|pr)\b/i, "🧵"],
+  [/(search|find|explore|research|index|atlas)/i, "🔎"],
+  [/(standup|summary|recap|report|tldr)/i, "📋"],
+  [/(herdr|omp|speech|voice|config|setup|bind)/i, "🛠️"],
+  [/(contact|number|line|phone|bsuid|twilio)/i, "📞"],
+  [/(trip|travel|flight|move|transfer)/i, "✈️"],
+  [/(agent|session|tab|orchestr|spawn)/i, "🧩"],
+  [/(monitor|screen|display|flicker)/i, "🖥️"],
+];
+const face = (name) => {
+  if (!name || HAS_EMOJI.test(name.trim())) return "";
+  return (FACES.find(([re]) => re.test(name)) ?? [null, "🗂️"])[1];
+};
+const faced = (name) => {
+  const f = face(name);
+  return f ? `${f} ${name}` : name;
 };
 
 // Whether a space is a linked git worktree (as the menu mod tells), from its first terminal's folder.
@@ -67,6 +97,18 @@ function railToHidden(sidebar) {
 export default class Tabs extends View {
   init(_props, cx) {
     this.pressed = null;
+    // Seven quiet days put a tab away; they do not delete it. It comes back from the space
+    // menu or when its agent needs the person.
+    const putAwayOld = () => {
+      const cutoff = Date.now() - 7 * 86400000;
+      for (const s of spaces()) {
+        for (const c of s.tabs) {
+          if (c.active || c.settled || c.working_since || c.status === "blocked") continue;
+          if (c.changed_at && c.changed_at < cutoff) run("tab.settle", { id: c.id });
+        }
+      }
+    };
+    cx.timer.every(3600000, putAwayOld);
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
     // "close-tab[:id]" / "close-pane[:id]" from cmd-w, cmd-shift-w (layout:orca-* keys) and my-menu's tab Close.
     // Only the keys send no id, so only they ask first; menu and button clicks close at once.
@@ -75,6 +117,12 @@ export default class Tabs extends View {
         const c = await nextCommand();
         if (c === "close-tab" || c.startsWith("close-tab:")) closeTab(c.slice("close-tab:".length), cx, c === "close-tab");
         else if (c === "close-pane" || c.startsWith("close-pane:")) closePane(c.slice("close-pane:".length), cx, c === "close-pane");
+        else if (c.startsWith("rename-tab:")) {
+          const id = c.slice("rename-tab:".length);
+          const lead = panes().find((p) => p.tab === id && p.program?.agent) ?? panes().find((p) => p.tab === id);
+          // The input starts at the automatic name, so a shorter version keeps the shape.
+          openOverlay({ mod: "my-tabs", kind: "popup", width: 340, height: 64, props: { rename: id, seed: sessionTitle(lead?.title) } });
+        }
       }
     });
   }
@@ -109,6 +157,24 @@ export default class Tabs extends View {
 
   render() {
     const t = theme();
+    const p = props();
+    if (p?.rename) {
+      const seed = p.seed ?? "";
+      if (!this.input || this.inputFor !== p.rename) {
+        this.inputFor = p.rename;
+        this.input = InputState.new({ value: seed });
+        this.input.set_selected_range({ start: 0, end: seed.length });
+        this.input.on("change", (_e, cx) => cx.notify());
+        this.input.on("submit", () => {
+          run("tab.rename", { id: p.rename, name: this.input.value() });
+          closeOverlay(p.overlay);
+        });
+        this.input.focus();
+      }
+      return div().px(10).py(9).child(
+        Input.new(this.input).h(30).px(8).rounded(6).bg(t.background).text_color(t.foreground).text_size(12.8),
+      );
+    }
     const space = spaces().find(p => p.active);
     // A settled tab is put away but still running: hidden here until it is shown again,
     // and always visible while active so settling the current tab cannot trap the person.
@@ -122,20 +188,26 @@ export default class Tabs extends View {
       const live = sessionTitle(lead?.title);
       // An unnamed tab is called "1" or after its program: the session's own title says more.
       const telling = !c.named && Boolean(program?.agent) && Boolean(live) && !/@|^[~\/]/.test(live);
-      const name = telling ? live : c.named ? c.name : program?.name ?? "Terminal";
-      return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8).cursor_grab()
+      const name = faced(telling ? live : c.named ? c.name : program?.name ?? "Terminal");
+      const unread = (shared("bs.unread") ?? []).includes(lead?.terminal);
+      return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
         .when(this.pressed !== null, (el) => el.cursor_grabbing())
         .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover))
-        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
+        .on_mouse_down("left", (e, cx) => {
+          cx.stop_propagation();
+          this.pressed = i;
+          if (e.click_count === 2) openOverlay({ mod: "my-tabs", kind: "popup", width: 340, height: 64, props: { rename: c.id, seed: sessionTitle(live) } });
+        })
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
           if (from !== null && from !== i) run("tab.move", { id: shown[from].id, index: space.tabs.findIndex(x => x.id === c.id) + 1 });
           else run("tab.select", { id: c.id });
         })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "my-menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "my-menu", kind: "popup", width: 300, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().child(c.zoomed ? `${name} Z` : name))
+        .when(unread, el => el.child(div().size(6).rounded(3).flex_none().bg(t.blocked)))
         .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
         .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); closeTab(c.id, cx); }).child(svg("mods/pane/close.svg").size(12))));
