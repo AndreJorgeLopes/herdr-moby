@@ -4,5 +4,10 @@
   "cloned_from": {
     "name": "tabs",
     "version": "0.1.13"
+  },
+  "overlay": {
+    "kind": "popup",
+    "width": 340,
+    "height": 64
   }
 }
