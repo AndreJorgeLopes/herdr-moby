@@ -23,6 +23,8 @@ source of truth and `install.sh` copies the files in.
 | Unread | A red dot marks a row or tab you marked unread until you open it. The app has no read flag; the list lives in `shared("bs.unread")`. |
 | Drag | Tab and space reorder work; the grabbing cursor appears only while a drag is in flight. |
 | Quotas | `better-changes` is now installed and `better-config` opens from `cmd-alt-,`. |
+| Automations | The `automations` panel ships with the fork, and `install.sh` installs the `herdr-automations` CLI it shells out to (pinned version, checksum verified). The panel used to open with "cannot find ... herdr-automations". |
+| Panel keys | `cmd-shift-e` opens Automations, `cmd-shift-i` opens Issues, both layout-scoped to orca. |
 
 ## Install
 
@@ -34,6 +36,16 @@ herdr-app do layout.switch '{"name":"orca"}'
 `install.sh` copies `mods/*` and `layouts/orca.json`, merges only the `layout:orca` keys
 into `keys.json` (an upstream `global` block would take `cmd-n`), and runs
 `herdr-app check` on every mod.
+
+It also installs the `herdr-automations` CLI, which the Automations panel needs: every
+action in that panel runs `herdr-automations --json`, and without the binary the panel
+opens with an error. The version is pinned in `install.sh` and the download is checked
+against the release's `checksums.txt`. Override with `HERDR_AUTOMATIONS_VERSION`, force a
+refresh with `HERDR_AUTOMATIONS_UPDATE=1`, or choose another directory with
+`HERDR_AUTOMATIONS_BIN_DIR` (default `~/.local/bin`).
+
+Schedules fire only while a scheduler runs. Either press **Start** in the panel, or run
+`herdr-automations service install` once to install the launchd/systemd unit.
 
 Editing live and then saving back:
 
