@@ -60,7 +60,10 @@ function items(p, git) {
         ["Settle tab", "tab.settle", { id: tg.id }],
         [(isUnread(tg.id) ? "Mark as read" : "Mark as unread"), "zz.toggle-unread", { tab: tg.id }],
         // Beta: the same terminal opens in the next space and this one closes.
-        ["Move to next space (beta)", "zz.move-space", { tab: tg.id, space: tg.space }],
+        // One entry per space, so moving is a choice, not a guess at "next".
+        ...spaces()
+          .filter((s) => s.id !== tg.space)
+          .map((s) => [`Move to ${s.name} (beta)`, "zz.move-space", { tab: tg.id, space: tg.space, target: s.id }]),
         ["New tab", "tab.new", { space: tg.space }],
         // my-tabs checks it: the last tab of a worktree space removes the worktree instead.
         ["Close", `my-tabs.close-tab:${tg.id}`, {}],
@@ -128,18 +131,29 @@ const fork = (pane) => {
   void exec("omp-fork", id ? [id] : [], cwd ? { cwd } : {});
 };
 
-// Beta: fork the session into the next space with omp-fork, then close this tab, so the
-// session continues there instead of running twice.
-const moveSpace = (tab, space) => {
-  const all = spaces();
-  const at = all.findIndex((s) => s.id === space);
-  const next = all[(at + 1) % all.length];
+// Beta: fork the session into the chosen space, then close this tab so the session
+// continues there instead of running twice. A tab that never landed keeps this one: an
+// empty session used to vanish when the close ran before the fork existed.
+const moveSpace = (tab, space, target, base = null, tries = 0) => {
+  if (!target) return;
   const pane = panes().find((p) => p.tab === tab);
   const id = sessionOf(pane?.terminal);
   const cwd = pane?.cwd;
-  if (!next) return;
-  void exec("omp-fork", id ? [id, "--space", next.id, "--no-focus"] : ["--space", next.id, "--no-focus"], cwd ? { cwd } : {});
-  run("tab.close", { id: tab });
+  const count = () => spaces().find((s) => s.id === target)?.tabs?.length ?? 0;
+  // The count taken before the fork is the only honest baseline: comparing against zero
+  // would close this tab even when the fork never appeared.
+  const start = base ?? count();
+  if (!tries) {
+    void exec("omp-fork", id ? [id, "--space", target, "--no-focus"] : ["--space", target, "--no-focus"], cwd ? { cwd } : {});
+  }
+  setTimeout(() => {
+    if (count() > start) {
+      run("tab.close", { id: tab });
+      return;
+    }
+    // Four tries, then the tab stays: a lost tab is worse than a second one.
+    if (tries < 4) moveSpace(tab, space, target, start, tries + 1);
+  }, 1200);
 };
 
 function menuIcon(it) {
@@ -192,7 +206,7 @@ export default class Menu extends View {
     else if (it[1] === "note") openOverlay({ mod: "better-sidebar", kind: "dialog", width: 460, height: 290, props: { view: "note", space: it[2].space } });
     else if (it[1] === "zz.unsettle-all") for (const c of settledIn(it[2]?.space)) run("tab.unsettle", { id: c.id });
     else if (it[1] === "zz.fork") fork(it[2]?.pane);
-    else if (it[1] === "zz.move-space") moveSpace(it[2]?.tab, it[2]?.space);
+    else if (it[1] === "zz.move-space") moveSpace(it[2]?.tab, it[2]?.space, it[2]?.target);
     else if (it[1] === "zz.toggle-unread") {
       const address = it[2]?.address ?? panes().find((p) => p.tab === it[2]?.tab)?.terminal;
       if (!address) return;
