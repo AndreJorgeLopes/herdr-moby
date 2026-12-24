@@ -201,6 +201,7 @@ export default class Tabs extends View {
       const h = st === "A" ? 27 : st === "B" ? 28 : 26;
       const r = st === "A" ? 0 : st === "B" ? 14 : 4;
       return h_flex().id(`tab-${c.id}`).h(h).px(st === "A" ? 8 : 10).gap(7).rounded(r).items_center().flex_none().text_size(12.8)
+        .cursor_grab()
         .when(this.pressed !== null, (el) => el.cursor_grabbing())
         .border(1)
         .border_color(st === "B" && c.active ? t.accent : c.active ? t.border : t.chrome)

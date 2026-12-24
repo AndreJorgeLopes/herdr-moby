@@ -128,15 +128,17 @@ const fork = (pane) => {
   void exec("omp-fork", id ? [id] : [], cwd ? { cwd } : {});
 };
 
-// Beta: open the same terminal in the next space, then close this tab.
+// Beta: fork the session into the next space with omp-fork, then close this tab, so the
+// session continues there instead of running twice.
 const moveSpace = (tab, space) => {
   const all = spaces();
   const at = all.findIndex((s) => s.id === space);
   const next = all[(at + 1) % all.length];
   const pane = panes().find((p) => p.tab === tab);
-  const argv = terminals().find((t) => t.address === pane?.terminal)?.argv;
-  const name = all[at]?.tabs.find((c) => c.id === tab)?.name;
-  run("tab.new", { space: next.id, argv, folder: pane?.cwd ?? undefined, name, focus: false });
+  const id = sessionOf(pane?.terminal);
+  const cwd = pane?.cwd;
+  if (!next) return;
+  void exec("omp-fork", id ? [id, "--space", next.id, "--no-focus"] : ["--space", next.id, "--no-focus"], cwd ? { cwd } : {});
   run("tab.close", { id: tab });
 };
 
