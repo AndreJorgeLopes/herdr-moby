@@ -30,10 +30,7 @@ import {
 // sorting: Herdr's JS engine is far too slow for that. This view keeps only the rows it
 // has fetched and the open issue. Every edit goes to the forge first; the cache keeps
 // the forge's answer.
-//
-// For other mods: shared("forge-issues.actions") adds buttons; this view publishes
-// shared("forge-issues.selected") (the open issue) and shared("forge-issues.event")
-// (each change it writes).
+// Other mods can add buttons through shared("forge-issues.actions").
 
 const MOD = "forge-issues";
 const ROW = 30;
@@ -43,6 +40,7 @@ const ACCEPT_ROUNDS = 20; // accept-all answers `more` after ~18 s of work: call
 // A row as `query` sends it.
 const [IID, TITLE, STATE, PRIO, TYPE, REQS, UPDATED, PROPOSED, LAUNCHED] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
+const viewPreferences = ({ state, sort, person } = {}) => ({ state, sort, person });
 const msg = (e) => String(e?.message ?? e);
 // A toast besides the inline notice (the toast mod may be off: never let that break a write).
 const toast = (title, body, level) => { try { notify({ title, body, level }); } catch { /* no toasts */ } };
@@ -80,8 +78,16 @@ export default class Issues extends View {
     // need not be private. Drop those; issue content stays in Forge's 0700 cache.
     const legacyCacheKey = `${MOD}.cache:${key}`;
     if (shared(legacyCacheKey) != null) setShared(legacyCacheKey, null);
-    // Saved choices win over the layout's initial defaults, independently per project.
-    const view = startView(shared(this.viewKey) ?? props()?.view);
+    for (const name of ["selected", "event"]) {
+      const legacyKey = `${MOD}.${name}`;
+      if (shared(legacyKey) != null) setShared(legacyKey, null);
+    }
+    // Keep only presentation preferences in shared state, not searches or facet names.
+    const saved = shared(this.viewKey);
+    const view = startView({ ...props()?.view, ...viewPreferences(saved ?? props()?.view) });
+    if (saved && JSON.stringify(saved) !== JSON.stringify(viewPreferences(view))) {
+      setShared(this.viewKey, viewPreferences(view));
+    }
     this.state = view.state;
     this.sort = view.sort;
     this.picked = view.picked;   // group -> [values] (OR within, AND across)
@@ -94,7 +100,6 @@ export default class Issues extends View {
     this.adding = false;         // the "+ label" picker is open
     this.confirming = null;      // the action whose confirm question is showing
     this.notice = null;          // an action's result
-    this.published = undefined; // what forge-issues.selected was last set to (JSON)
     this.skill = null;           // `skill status` of the triage skill
     this.triageRun = null;       // the triage agent's last run (sync): triage facets wait for one
     this.picker = { open: null }; // which detail dropdown is open
@@ -106,7 +111,7 @@ export default class Issues extends View {
     this.scroll = VirtualListScrollHandle.new();
     this.inputFocused = false;
     const { terms } = this.project();
-    this.forge = forgeClient({ exec, readTextFile }, `${appHome()}/mods/${MOD}/forge.py`);
+    this.forge = forgeClient({ exec, readTextFile, props, shared }, `${appHome()}/mods/${MOD}/forge.py`);
     this.input = InputState.new({ placeholder: "Search issues (title, text, #iid)" });
     if (this.query) this.input.set_value(this.query);
     this.input.on("change", () => { this.typedAt = Date.now(); this.pendingQuery = this.input.value().trim(); });
@@ -152,12 +157,7 @@ export default class Issues extends View {
     });
   }
 
-  async close() {
-    this.saveView();
-    const s = shared(`${MOD}.selected`);
-    const { repo, host } = this.project();
-    if (s && s.repo === repo && s.host === host) setShared(`${MOD}.selected`, null);
-  }
+  async close() { this.saveView(); }
 
   // ---- the project and forge.py ----
 
@@ -171,7 +171,7 @@ export default class Issues extends View {
 
   saveView() {
     if (!this.viewKey) return;
-    const value = startView({ ...this.currentView(), q: this.pendingQuery ?? this.query });
+    const value = viewPreferences(this);
     if (JSON.stringify(shared(this.viewKey)) !== JSON.stringify(value)) setShared(this.viewKey, value);
   }
 
@@ -289,7 +289,7 @@ export default class Issues extends View {
     this.rows = []; this.matched = 0; this.total = 0; this.counts = {};
     this.loadedOnce = false; this.loadFailed = false; this.listError = null;
     this.selected = null; this.openAt = 0; this.confirming = null; this.picker.open = null;
-    this.setDetail(null);
+    this.detail = null;
     this.reload(cx);
     cx.notify();
   }
@@ -359,7 +359,7 @@ export default class Issues extends View {
       try {
         const out = await this.py(["show", iid]);
         if (this.selected !== iid) return;
-        if (out.issue) this.setDetail(out);
+        if (out.issue) this.detail = out;
         else this.detailError = out.error ?? `#${iid} not found`;
       } catch (e) {
         if (this.selected === iid) this.detailError = msg(e);
@@ -368,32 +368,16 @@ export default class Issues extends View {
     });
   }
 
-  // The open issue, published for other mods (only when it changes).
-  setDetail(d) {
-    this.detail = d;
-    const item = d?.issue ? issueItem(d.issue, this.project(), this.sep()) : null;
-    const key = JSON.stringify(item);
-    if (key !== this.published) {
-      this.published = key;
-      setShared(`${MOD}.selected`, item);
-    }
-  }
-
-  event(type, iid, extra = {}) {
-    const { repo, host } = this.project();
-    setShared(`${MOD}.event`, { type, iid, repo, host, at: Date.now(), ...extra });
-  }
-
   // ---- writing to the forge ----
 
   // fields go to `update`; `local` is how the issue should look meanwhile. On failure
   // the issue goes back to how it was. One write at a time (`busy`): the detail pane
   // disables its controls meanwhile, so a rollback never undoes another write's change.
   // then(cx): runs only once the forge took the write. Returns whether it started.
-  write(i, fields, local, type, cx, then = null) {
+  write(i, fields, local, cx, then = null) {
     if (this.busy) return false;
     const before = this.detail;
-    this.setDetail({ ...before, issue: { ...i, ...local } });
+    this.detail = { ...before, issue: { ...i, ...local } };
     this.busy = true;
     this.error = null;
     this.picker.open = null;
@@ -404,11 +388,10 @@ export default class Issues extends View {
         const out = await this.py(["update", i.iid, JSON.stringify(fields)]);
         if (out.error || !out.issue) throw new Error(out.error ?? "no answer");
         ok = true;
-        if (this.selected === i.iid) this.setDetail({ ...this.detail, issue: out.issue });
-        this.event(type, i.iid);
+        if (this.selected === i.iid) this.detail = { ...this.detail, issue: out.issue };
         this.reload(cx);
       } catch (e) {
-        if (this.selected === i.iid) this.setDetail(before);
+        if (this.selected === i.iid) this.detail = before;
         this.error = `#${i.iid} not updated: ${msg(e)}`;
         toast(`#${i.iid} not updated`, msg(e), "error");
       } finally {
@@ -424,23 +407,23 @@ export default class Issues extends View {
   // then(cx) runs once the forge has it (or at once if there's nothing to change).
   setScoped(i, scope, value, cx, then = null) {
     const ch = scopedChange(i.labels, scope, value, this.sep());
-    if (ch) this.write(i, ch.fields, { labels: ch.labels }, "updated", cx, then);
+    if (ch) this.write(i, ch.fields, { labels: ch.labels }, cx, then);
     else if (then && !this.busy) then(cx);
   }
 
   toggleLabel(i, label, cx) {
     const ch = labelToggle(i.labels, label);
-    this.write(i, ch.fields, { labels: ch.labels }, "updated", cx);
+    this.write(i, ch.fields, { labels: ch.labels }, cx);
   }
 
   setMilestone(i, m, cx) {
-    this.write(i, { milestone: m ? m.id : null }, { milestone: m ? { id: m.id, title: m.title, due: m.due ?? null } : null }, "updated", cx);
+    this.write(i, { milestone: m ? m.id : null }, { milestone: m ? { id: m.id, title: m.title, due: m.due ?? null } : null }, cx);
   }
 
   setState(i, cx) {
     const closing = i.state === "opened";
     const state = closing ? "closed" : "opened";
-    this.write(i, { state }, { state }, closing ? "closed" : "reopened", cx);
+    this.write(i, { state }, { state }, cx);
   }
 
   postComment(i, cx) {
@@ -452,11 +435,10 @@ export default class Issues extends View {
       try {
         const out = await this.py(["comment", i.iid, body]);
         if (!out.issue) throw new Error(out.error ?? "no answer");
-        if (this.selected === i.iid) this.setDetail(out);
+        if (this.selected === i.iid) this.detail = out;
         this.comment.set_value("");
-        this.event("commented", i.iid);
         this.reload(cx);
-        toast(`Commented on #${i.iid}`, i.title, "success");
+        toast(`Commented on #${i.iid}`, undefined, "success");
       } catch (e) {
         this.error = `Comment not posted: ${msg(e)}`;
         toast(`Comment on #${i.iid} not posted`, msg(e), "error");
@@ -496,7 +478,6 @@ export default class Issues extends View {
           this.reload(cx);
         }
         if (r.text) this.notice = r.text;
-        this.event("action", i.iid, { action: a.id });
         toast(`${a.label} #${i.iid}`, r.text ?? (r.tab ? `Started in tab ${r.tab}` : "Done"), "success");
       } catch (e) {
         this.error = `${a.label} #${i.iid}: ${msg(e)}`;
@@ -591,7 +572,6 @@ export default class Issues extends View {
         toast("Accept all failed", msg(e), "error");
       } finally {
         this.accepting = false;
-        if (accepted.length) this.event("updated", null, { iids: accepted });
         this.reload(cx);
         if (this.selected) this.open(this.selected, cx);
         cx.notify();

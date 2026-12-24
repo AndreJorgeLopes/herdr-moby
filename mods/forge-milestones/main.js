@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, appHome, props, theme } from "herdr";
+import { exec, readTextFile, appHome, props, theme, shared } from "herdr";
 import { forgeClient, projectOf, localDay, daysUntil, dateLabel, openLink } from "./lib.js";
 import { Chrome, note, staleError } from "./ui.js";
 
@@ -24,7 +24,7 @@ function dueText(date) {
 
 export default class Milestones extends View {
   init(_props, cx) {
-    this.forge = forgeClient({ exec, readTextFile }, `${appHome()}/mods/${MOD}/forge.py`);
+    this.forge = forgeClient({ exec, readTextFile, props, shared }, `${appHome()}/mods/${MOD}/forge.py`);
     this.chrome = new Chrome(MOD, { repo: props()?.repo });
     this.chrome.attach(cx);
     this.list = [];             // Milestone, plus pct and dueMs

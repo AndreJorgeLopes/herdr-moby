@@ -23,7 +23,7 @@ source of truth and `install.sh` copies the files in.
 | Unread | A red dot marks a row or tab you marked unread until you open it. The app has no read flag; the list lives in `shared("bs.unread")`. |
 | Drag | Tab and space reorder work; the grabbing cursor appears only while a drag is in flight. |
 | Quotas | `better-changes` is now installed and `better-config` opens from `cmd-alt-,`. |
-| Sidebar | Open **Automations**, **Issues**, **Forge**, or **Mod settings** above the Spaces list. |
+| Sidebar | Open **Automations**, **Issues**, **Forge**, **Shortcuts**, or **Mod settings** above the Spaces list. |
 | Filter | An input above the agent rows filters by session title, space, program or address. |
 | Styles | Three visual directions, one per layout: `orca-a` dense ledger, `orca-b` soft plates, `orca-c` color rail. A layout sets `props: { style: "A" }` on its `better-sidebar` and `my-tabs` nodes; without it, `shared("ui.style")` decides. |
 | Session label | The omp hook `~/.omp/agent/hooks/pre/herdr-session-label.js` writes `herdr.session=<id>` on the terminal, so Fork resumes that exact session. |
@@ -35,6 +35,9 @@ source of truth and `install.sh` copies the files in.
 | `orca-a` | 24 px, no radius, 3 px state rail on the left edge | flat, 2 px accent under the active tab |
 | `orca-b` | 30 px, radius 10, glyph in a tinted tile | pill, accent border on the active tab |
 | `orca-c` | 26 px, radius 4, the focused row is tinted | compact, tinted background |
+
+Three variants use the `orca-b` style with different pane frames: `orca-b1` (card),
+`orca-b2` (glass), and `orca-b3` (rule).
 
 ```sh
 herdr-app do layout.switch '{"name":"orca-a"}'
@@ -69,6 +72,26 @@ herdr-app do layout.switch '{"name":"orca-c"}'
   to select a project and **Back** to return to Orca. Full Forge uses the same `forge.json`
   host list for self-hosted servers. Forge uses the sidebar button, not an Orca shortcut.
 
+## Shortcuts
+
+Open **Shortcuts** in the Orca sidebar or the Herdr command palette. The installer adds no
+key for this panel, so it does not take a key from an existing action or terminal program.
+The panel never changes a binding or runs an action from the list.
+
+**Herdr app** shows the keys and command descriptions reported by Herdr. Search by key,
+action, description, or scope. For example, `next session` finds the next-agent binding.
+Select **Focus** to compare app, terminal, and reported mod binding scopes in the current
+layout. **Effective** is the winner among reported bindings for that focus. It does not
+account for keys handled inside mods or by the system. Other layouts stay visible but inactive.
+
+**OMP program** is a separate reference. It shows OMP 19.8.14 defaults and reads local
+`keybindings.yml` remaps (or `keybindings.yaml`, then `keybindings.json`) with Bun if Bun is
+available to Herdr. A named profile inherits the default profile's bindings and replaces
+them one action at a time. Select a local profile to inspect; the overlay cannot determine
+the profile or key handlers of a running terminal program. Use `/hotkeys` in that OMP session
+for its built-in reference. OMP does not provide an external list of extension keys. The Speak
+extension's two documented chords are marked as a reference, not as detected bindings.
+
 ## Install
 
 ```sh
@@ -76,12 +99,15 @@ herdr-app do layout.switch '{"name":"orca-c"}'
 herdr-app do layout.switch '{"name":"orca"}'
 ```
 
-`install.sh` copies `mods/*`, installs missing Orca layouts, and runs `herdr-app check` on the
-mods. It adds the panel keys to `layout:orca`, `layout:orca-a`, `layout:orca-b`, and
-`layout:orca-c`, and to local clones that keep both `sidebar-nav` and `my-tabs`. It does not
-change global or terminal keys.
+`install.sh` copies `mods/*`, installs all missing Orca layouts, and runs `herdr-app check` on
+the mods. It adds missing default keys to the seven shipped Orca layouts and to local clones
+that use both the `sidebar-nav` and `my-tabs` mods. It keeps explicit layout bindings and does
+not add a layout key that would override a custom global binding. It can replace an empty panel
+key or the old `cmd-shift-i` binding to `mod.open:issues` with the current default if no global
+binding blocks it. It removes the old layout `cmd-shift-g` binding to `mod.open:gitlab`. It does not change
+global or terminal keys.
 
-To install or update only the Issues chooser, sidebar navigation, and pinned Forge mods, run
+To install or update only the Issues chooser, Shortcuts, sidebar navigation, and pinned Forge mods, run
 `./install.sh --panels-only`. This also installs missing Orca layouts and adds the same keys.
 It does not install, update, or check Automations, or overwrite other installed mods. Use the
 full install on a clean app if you also need Automations.
@@ -104,7 +130,8 @@ refresh with `HERDR_AUTOMATIONS_UPDATE=1`, or choose another directory with
 The installer does not start, stop, or change the scheduler. Schedules fire only while a
 scheduler runs.
 
-Editing live and then saving back:
+To save changes from the app home to this repo, run `export.sh`. It copies all seven shipped
+Orca layouts, but not personal clones or pinned Forge mods:
 
 ```sh
 ./export.sh     # app home -> this repo
@@ -117,8 +144,8 @@ Warning: `install.sh` overwrites live mods. Run `export.sh` first if you edited 
 
 | Key | Action |
 |---|---|
-| `cmd-shift-e` | Open Automations in the four Orca layouts and their supported clones. |
-| `cmd-shift-i` | Open the Issues chooser in those same layouts. |
+| `cmd-shift-e` | Default: open Automations in the shipped Orca layouts and their supported clones. |
+| `cmd-shift-i` | Default: open the Issues chooser in those same layouts. |
 | `cmd-shift-s` | Settle the shown tab. The tab leaves the strip and continues to run. |
 | right-click a tab | rename, settle, mark read/unread, move space, new, close |
 | right-click an agent row | open, fork, mark read/unread, pin, settle, close |

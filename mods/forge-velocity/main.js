@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, appHome, focused, spaces, panes, props, theme, window } from "herdr";
+import { exec, readTextFile, appHome, focused, spaces, panes, props, theme, window, shared } from "herdr";
 import { canonicalHost, forgeClient, parseRemote, providerForHost, TERMS, num, tzArg, zoneLabel, runScript } from "./lib.js";
 import { Chrome, note } from "./ui.js";
 import { prepare, bucketLabel, rangeStart } from "./view.js";
@@ -45,7 +45,7 @@ const load = (k) => { try { return localStorage.getItem(k); } catch { return nul
 
 export default class Velocity extends View {
   init(_props, cx) {
-    this.forge = forgeClient({ exec, readTextFile }, `${appHome()}/mods/${MOD}/forge.py`);
+    this.forge = forgeClient({ exec, readTextFile, props, shared }, `${appHome()}/mods/${MOD}/forge.py`);
     this.chrome = new Chrome(MOD, {}, { width: 340, height: 460 });
     this.chrome.attach(cx);
     this.range = load("range") === "30d" ? "30d" : "12w";
@@ -60,7 +60,7 @@ export default class Velocity extends View {
       try { this.forges = JSON.parse(await readTextFile(`${appHome()}/forge.json`))?.forges ?? {}; }
       catch { this.forges = {}; }
       if (!this.fixed()) try {
-        const last = JSON.parse(load("last") ?? "null");
+        const last = JSON.parse(load("last-checked-authority") ?? "null");
         if (last?.key && last.top) { this.data[last.key] = this.state(last); this.key = last.key; }
       } catch {}
       this.tick(cx);
@@ -105,7 +105,7 @@ export default class Velocity extends View {
     if (r === undefined || (r.none && Date.now() - r.at > 5 * 60000)) this.resolve(rk, tg, cx);
     else if (r && !r.none && r.key !== this.key) {
       this.key = r.key; this.followed = true; this.hover = null;
-      if (!this.fixed()) store("last", JSON.stringify(this.data[r.key].meta));
+      if (!this.fixed()) store("last-checked-authority", JSON.stringify(this.data[r.key].meta));
       cx.notify();
     }
     else if (r?.none && this.followed) { this.followed = false; cx.notify(); }

@@ -72,7 +72,7 @@ export default class ForgeRequests extends View {
     // and the writes its author may make there.
     const up = (props() ?? {}).upstream;
     if (up?.repo && props()?.iid != null) return this.initUpstream(up, props().iid, cx);
-    this.forge = forgeClient({ exec, readTextFile }, `${appHome()}/mods/${MOD}/forge.py`);
+    this.forge = forgeClient({ exec, readTextFile, props, shared }, `${appHome()}/mods/${MOD}/forge.py`);
     // props.repo pins the panel; without one it follows the focused terminal's repo.
     this.pinned = Boolean((props() ?? {}).repo);
     this.chrome = new Chrome(MOD, this.pinned ? { repo: props().repo } : {}, { width: 440, height: 600 });
@@ -128,7 +128,7 @@ export default class ForgeRequests extends View {
   initUpstream(up, iid, cx) {
     this.up = up;
     this.iid = Number(iid);
-    this.forge = forgeClient({ exec, readTextFile }, `${appHome()}/mods/${MOD}/forge.py`);
+    this.forge = forgeClient({ exec, readTextFile, props, shared }, `${appHome()}/mods/${MOD}/forge.py`);
     this.show = null;     // { repo, pr, comments, at, error }
     this.error = null;
     this.busy = false;    // a write or reload in flight

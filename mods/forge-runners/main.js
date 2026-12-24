@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, appHome, props, theme, window, notify } from "herdr";
+import { exec, readTextFile, appHome, props, theme, window, notify, shared } from "herdr";
 import { forgeClient, projectOf, agoAt, clock, stamp, openLink } from "./lib.js";
 import { Chrome, button, note, pill, staleError } from "./ui.js";
 import { pollEvery, arrange } from "./runners.js";
@@ -16,7 +16,7 @@ const message = (e) => String(e?.message ?? e);
 
 export default class Runners extends View {
   init(_props, cx) {
-    this.forge = forgeClient({ exec, readTextFile }, `${appHome()}/mods/${MOD}/forge.py`);
+    this.forge = forgeClient({ exec, readTextFile, props, shared }, `${appHome()}/mods/${MOD}/forge.py`);
     this.project = projectOf(props() ?? {});
     this.chrome = new Chrome(MOD, { repo: this.project.repo }, { width: 380, height: 480 });
     this.chrome.attach(cx);

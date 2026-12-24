@@ -1,6 +1,6 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, appHome, props, theme, window, notify } from "herdr";
+import { exec, readTextFile, appHome, props, theme, window, notify, shared } from "herdr";
 import { forgeClient, projectOf, ago, agoAt, clock, openLink } from "./lib.js";
 import { Chrome, button, note, staleError } from "./ui.js";
 import { LIVE, pollEvery, groupJobs, jobsStale } from "./ci.js";
@@ -17,7 +17,7 @@ const message = (e) => String(e?.message ?? e);
 
 export default class CI extends View {
   init(_props, cx) {
-    this.forge = forgeClient({ exec, readTextFile }, `${appHome()}/mods/${MOD}/forge.py`);
+    this.forge = forgeClient({ exec, readTextFile, props, shared }, `${appHome()}/mods/${MOD}/forge.py`);
     this.project = projectOf(props() ?? {});
     this.chrome = new Chrome(MOD, { repo: this.project.repo }, { width: 420, height: 560 });
     this.chrome.attach(cx);

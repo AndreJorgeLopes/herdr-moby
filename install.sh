@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install the fork in the Herdr app home. Use --panels-only to install the
-# Issues and Forge panels without updating other mods or the Automations CLI.
+# Issues, Forge, and Shortcuts without updating other mods or the Automations CLI.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -13,13 +13,13 @@ automations_version="${HERDR_AUTOMATIONS_VERSION:-0.15.0}"
 case "$#:${1-}" in
   0:) mod_dirs=("$here"/mods/*/) ;;
   1:--panels-only)
-    mod_dirs=("$here"/mods/{moby-issues,sidebar-nav,forge-window,forge-issues,forge-requests,forge-ci,forge-runners,forge-milestones,forge-velocity}/)
+    mod_dirs=("$here"/mods/{moby-issues,moby-shortcuts,sidebar-nav,forge-window,forge-issues,forge-requests,forge-ci,forge-runners,forge-milestones,forge-velocity}/)
     ;;
   *) echo "Usage: $0 [--panels-only]" >&2; exit 2 ;;
 esac
 
 [ -d "$mods" ] || { echo "no Herdr app home at $home" >&2; exit 1; }
-orca_layouts=(orca orca-a orca-b orca-c)
+orca_layouts=(orca orca-a orca-b orca-b1 orca-b2 orca-b3 orca-c)
 
 sha256() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'
@@ -67,24 +67,41 @@ install_keys() (
   [ -e "$keys" ] || source=/dev/null
   tmp="$(mktemp "$keys.tmp.XXXXXXXX")"
   trap 'rm -f "$tmp"' EXIT
-  shipped="$(jq -cn '$ARGS.positional' --args "${orca_layouts[@]}")"
   bound_layouts=("${orca_layouts[@]}")
   for file in "$layouts"/*.json; do
     [ -f "$file" ] || continue
-    name="$(basename "$file" .json)"
-    case "$name" in orca|orca-a|orca-b|orca-c) continue ;; esac
+    name="${file##*/}"
+    name="${name%.json}"
+    for shipped in "${orca_layouts[@]}"; do
+      [ "$name" != "$shipped" ] || continue 2
+    done
     if jq -e '[.. | objects | .content? | objects | .mod] | index("sidebar-nav") != null and index("my-tabs") != null' "$file" >/dev/null 2>&1; then
       bound_layouts+=("$name")
     fi
   done
-  jq -en --slurpfile current "$source" --slurpfile defaults "$here/keys.orca.json" --argjson shipped "$shipped" '
-    ($defaults[0] | {"cmd-shift-e", "cmd-shift-i"}) as $panel_keys |
+  jq -en --slurpfile current "$source" --slurpfile defaults "$here/keys.orca.json" '
+    def chord: ascii_downcase | split("-") | (.[0:-1] | sort) + [.[-1]] | join("-");
+    # These six global defaults are in the Herdr app 0.1.21 macOS keymap.
+    # Orca intentionally changes their navigation or close behavior.
+    {
+      "cmd-alt-]": "space.next", "cmd-alt-[": "space.prev",
+      "cmd-]": "agent.next", "cmd-[": "agent.prev",
+      "cmd-w": "tab.close", "cmd-shift-w": "pane.close"
+    } as $upstream |
     (if $current == [] then {} else $current[0] end) |
     if type != "object" then error("keys.json must contain an object") else . end |
+    ((.global // {}) | to_entries | map({key: (.key | chord), value})) as $global |
+    ($defaults[0] | with_entries(. as $binding | (.key | chord) as $key |
+      select(all($global[]; .key != $key or (($upstream | has($binding.key)) and .value == $upstream[$binding.key])))
+    )) as $allowed |
     reduce $ARGS.positional[] as $layout (.;
       .["layout:" + $layout] |= (
-        (if $shipped | index($layout) then $defaults[0] else {} end) + (. // {}) + $panel_keys |
-        if .["cmd-shift-g"] == "mod.open:gitlab" then del(.["cmd-shift-g"]) else . end
+        (. // {}) |
+        if .["cmd-shift-e"] | IN(null, "") then del(.["cmd-shift-e"]) else . end |
+        if .["cmd-shift-i"] | IN(null, "", "mod.open:issues") then del(.["cmd-shift-i"]) else . end |
+        if .["cmd-shift-g"] == "mod.open:gitlab" then del(.["cmd-shift-g"]) else . end |
+        (keys | map(chord)) as $existing |
+        ($allowed | with_entries((.key | chord) as $key | select($existing | index($key) | not))) + .
       )
     )
   ' --args "${bound_layouts[@]}" > "$tmp"
@@ -113,8 +130,10 @@ for dir in "${mod_dirs[@]}"; do
   case "$name" in
     forge-*)
       copy_mod "$dir" "$name" --filter 'P /LICENSE'
-      if [ ! -f "$mods/$name/LICENSE" ] || ! cmp -s "$here/vendor/forge.LICENSE" "$mods/$name/LICENSE"; then
-        cp "$here/vendor/forge.LICENSE" "$mods/$name/LICENSE"
+      license="$mods/$name/LICENSE"
+      if [ -L "$license" ] || [ ! -f "$license" ] || ! cmp -s "$here/vendor/forge.LICENSE" "$license"; then
+        rm -f "$license"
+        cp "$here/vendor/forge.LICENSE" "$license"
       fi
       ;;
     *) copy_mod "$dir" "$name" ;;

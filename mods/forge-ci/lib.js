@@ -3,6 +3,7 @@
 // Nothing here imports from Herdr (callers pass in what's needed), so the tests run
 // under plain Node. The one import is Herdr's Node-compatible builtin (gpui-shell 0.7.1).
 
+import { createHash } from "crypto";
 import { deflateSync } from "zlib";
 
 // ---- forges ----
@@ -54,11 +55,20 @@ export function projectOf(p = {}) {
   return { provider: TERMS[provider] ? provider : null, host: p.host ?? terms.host, repo: p.repo ?? "", on: p.on ?? null, terms };
 }
 
-// git@host:group/proj.git, https://host/group/proj.git, ssh://git@host:22/group/proj
-export function parseRemote(url) {
-  const m = /^[\w.-]+@([^:/]+):(.+?)(?:\.git)?\/?$/.exec(url ?? "")
-    ?? /^\w+:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+?)(?:\.git)?\/?$/.exec(url ?? "");
-  return m ? { host: m[1], path: m[2] } : null;
+// Match the issue chooser: the API takes a hostname, not a web authority with a port.
+export function parseRemote(input) {
+  const url = /^(https?|ssh|git):\/\/([^/\s]+)\/([^\s]+)$/i.exec(input ?? "");
+  const scp = url ? null : /^[\w.-]+@([^:/\s]+):([^\s]+)$/.exec(input ?? "");
+  if (!url && !scp) return null;
+  const authority = url ? url[2].slice(url[2].lastIndexOf("@") + 1) : scp[1];
+  const [name, port, extra] = authority.toLowerCase().split(":");
+  if (extra != null || !name.split(".").every((label) => /^[a-z\d](?:[a-z\d-]*[a-z\d])?$/.test(label))) return null;
+  const scheme = url?.[1].toLowerCase() ?? "ssh";
+  if (port != null && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535
+    || scheme === "http" || (scheme === "https" && Number(port) !== 443))) return null;
+  const host = scheme === "ssh" && name === "ssh.github.com" ? "github.com" : name;
+  const path = (url ? url[3] : scp[2]).replace(/\/$/, "").replace(/\.git$/, "");
+  return path ? { host, path } : null;
 }
 
 // What `git` says about a folder, one `name\tvalue` line each: top (the checkout's top
@@ -157,64 +167,152 @@ export function focusForget(tr) { tr.seen.clear(); tr.key = null; tr.token++; }
 // cached as that machine's python. The absolute paths come before it; `python` is only
 // for a Windows where a python.org install names it that and nothing else.
 const PYTHONS = ["python3", "/usr/bin/python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3", "python"];
-// The same folder forge.py uses: $HERDR_FORGE_HOME, else $XDG_DATA_HOME/herdr-forge.
-const DIR = `d=os.environ.get("HERDR_FORGE_HOME") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),"herdr-forge")`;
-
-// Runs the installed copy of this exact version, or says it isn't there. Touching it
-// marks it used, so cleanup only removes versions nothing runs.
-const boot = (ver) => `import os,sys
-${DIR}
-p=os.path.join(d,"forge-${ver}.py")
-if not os.path.exists(p):
-    print('{"install": true, "win": %s}' % ("true" if os.name == "nt" else "false")); sys.exit(0)
-try: os.utime(p)
-except OSError: pass
-sys.argv=[p]+sys.argv[1:]
-exec(compile(open(p,"rb").read(),p,"exec"),{"__name__":"__main__","__file__":p})`;
-
-// Writes forge-<version>.py (what boot runs), and forge.py (the stable path agents and
-// skills call) unless a newer release is already there; removes versions unused for two
-// weeks. Every mod may install at once on first start: each writes its own temp file.
-// The folder also holds the caches (issue text): private to its owner, like forge.py makes it.
-// The script arrives packed (packScript) and is written as the bytes it was, whatever the locale.
-const INSTALL = `import os,sys,glob,time,re,zlib,base64
+// The configured cache must be private before it can hold code or issue content.
+const CACHE = String.raw`import json,os,re,stat,subprocess,sys
+from pathlib import Path
 os.umask(0o077)
-${DIR}
-os.makedirs(d,mode=0o700,exist_ok=True)
-try: os.chmod(d,0o700)
-except OSError: pass
-v,t=sys.argv[1],zlib.decompress(base64.b64decode(sys.argv[2]))
-rel=lambda s:tuple(int(x) for x in re.findall(r"\\d+",s.split("+")[0]))
-def put(n):
-    f=os.path.join(d,n); tmp="%s.%d"%(f,os.getpid())
-    with open(tmp,"wb") as o: o.write(t)
-    try:
-        os.replace(tmp,f)
-    except PermissionError:
-        # Windows: another mod installing this same version has the file open.
-        try: os.remove(tmp)
-        except OSError: pass
-        if not os.path.exists(f): raise
-put("forge-%s.py"%v)
-try:
-    with open(os.path.join(d,"forge.py"),"rb") as o: old=re.search(rb'^VERSION = "([^"]+)"',o.read(),re.M).group(1).decode()
-except Exception: old="0"
-if rel(v)>=rel(old): put("forge.py")
-for f in glob.glob(os.path.join(d,"forge-*.py")):
-    try:
-        if not f.endswith("forge-%s.py"%v) and time.time()-os.path.getmtime(f)>14*86400: os.remove(f)
-    except OSError: pass
-print('{"ok": true}')`;
 
-// INSTALL reading the pack from a file instead ($2: its path): Windows caps the command
-// line well below a pack of forge.py, so a long pack is written to a file first (CHUNK).
-const INSTALL_FILE = INSTALL.replace("base64.b64decode(sys.argv[2])", "base64.b64decode(open(sys.argv[2],'rb').read())");
+# The bridge supplies the digest of its own bundle, never a name from the cache.
+digest=sys.argv[1] if len(sys.argv)>1 and re.fullmatch(r"[0-9a-f]{64}",sys.argv[1]) else None
+pinned="forge-"+digest+".py" if digest else ""
 
-// Appends one piece of the pack to that file, as bytes ($1: path, $2: mode, $3: text).
+def windows_private(path,helper):
+    # Check each ACL before creating files or directories beneath it.
+    ps=r'''$ErrorActionPreference='Stop'
+$id=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$admins='S-1-5-32-544','S-1-5-18','S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+$path=[IO.DirectoryInfo]$env:FORGE_CACHE_PATH
+$parts=@()
+for($p=$path;$p;$p=$p.Parent){$parts=@($p)+$parts}
+function Check-Acl($item,$private){
+  if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Reparse point'}
+  $acl=Get-Acl -LiteralPath $item.FullName
+  $raw=[Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(),0)
+  $owner=$raw.Owner.Value
+  if($null -eq $raw.DiscretionaryAcl -or ($owner -ne $id -and ($private -or $owner -notin $admins))){throw 'Untrusted owner or DACL'}
+  foreach($a in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){
+    if($a.AccessControlType -eq 'Allow' -and $a.IdentityReference.Value -ne $id -and $a.IdentityReference.Value -notin $admins){
+      if($private -or ($a.FileSystemRights -band 0x500D0150)){throw 'Untrusted access'}
+    }
+  }
+}
+foreach($p in $parts){
+  if(!$p.Exists){$p.Create()}
+  Check-Acl $p ($p.FullName -eq $path.FullName)
+}
+if($env:FORGE_CACHE_HELPER){
+  $helper=[IO.FileInfo](Join-Path $path.FullName $env:FORGE_CACHE_HELPER)
+  if($helper.Exists){
+    try{Check-Acl $helper $true; 'private'}catch{}
+  }
+}
+'''
+    powershell=os.path.join(os.environ["SystemRoot"],"System32","WindowsPowerShell","v1.0","powershell.exe")
+    result=subprocess.run([powershell,"-NoProfile","-NonInteractive","-Command",ps],check=True,capture_output=True,
+                          env={**os.environ,"FORGE_CACHE_PATH":str(path),"FORGE_CACHE_HELPER":helper})
+    return result.stdout.strip()==b"private"
+
+def private_home():
+    home=os.environ.get("HERDR_FORGE_HOME") or os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),"herdr-forge")
+    path=Path(os.path.abspath(home))
+    if path==path.parent:
+        raise ValueError("Forge needs a private cache directory")
+    if os.name=="nt":
+        return str(path),windows_private(path,pinned)
+    # Resolve system aliases such as macOS /var, but never follow the cache leaf.
+    path=Path(os.path.realpath(path.parent))/path.name
+    uid=os.geteuid()
+    for p in (*reversed(path.parents),path):
+        try: s=p.lstat()
+        except FileNotFoundError:
+            try: p.mkdir(mode=0o700)
+            except FileExistsError: pass
+            s=p.lstat()
+        if not stat.S_ISDIR(s.st_mode) or s.st_uid not in (0,uid):
+            raise ValueError("Untrusted Forge cache path")
+        if p==path:
+            if s.st_uid!=uid or s.st_mode & 0o077: raise ValueError("Forge cache is not owner-private")
+        elif s.st_mode & 0o022 and not s.st_mode & stat.S_ISVTX:
+            raise ValueError("Untrusted Forge cache parent")
+    return str(path),True
+
+try: d,pinned_private=private_home()
+except (OSError,ValueError,KeyError,subprocess.CalledProcessError):
+    sys.exit("Forge needs an owner-private cache directory (check HERDR_FORGE_HOME)")`;
+
+const CACHE_READ = String.raw`
+def read_cached(p,private=True):
+    if not private: return None
+    try:
+        if os.name=="nt":
+            s=os.lstat(p)
+            if s.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or not stat.S_ISREG(s.st_mode): return None
+            with open(p,"rb") as f: return f.read()
+        with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+            s=os.fstat(f.fileno())
+            if stat.S_ISREG(s.st_mode) and s.st_uid==os.geteuid() and not s.st_mode & 0o077:
+                return f.read()
+    except OSError: pass`;
+
+// Verify and compile the same bytes, not a second read of the verified path.
+const RUN = `os.environ["HERDR_FORGE_HOME"]=d
+sys.argv=[p]+args
+exec(compile(t,p,"exec"),{"__name__":"__main__","__file__":p})`;
+const BOOT = `${CACHE}
+import hashlib
+${CACHE_READ}
+_,*args=sys.argv[1:]
+p=os.path.join(d,pinned)
+t=read_cached(p,pinned_private)
+if t is None or hashlib.sha256(t).hexdigest()!=digest:
+    print(json.dumps({"install":True,"win":os.name=="nt"})); sys.exit(0)
+${RUN}`;
+
+// Install the verified version for this bridge without downgrading the triage entry point.
+const INSTALL = `${CACHE}
+import base64,hashlib,tempfile,zlib
+${CACHE_READ}
+_,pack,*args=sys.argv[1:]
+t=zlib.decompress(base64.b64decode(pack))
+if hashlib.sha256(t).hexdigest()!=digest: sys.exit("Forge helper does not match the bundled bytes")
+
+def put(dest,previous):
+    if previous==t: return
+    fd,tmp=tempfile.mkstemp(prefix=".forge-",dir=d)
+    try:
+        with os.fdopen(fd,"wb") as f: f.write(t)
+        try: os.replace(tmp,dest)
+        except PermissionError:
+            if read_cached(dest)!=t: raise
+    finally:
+        try: os.unlink(tmp)
+        except FileNotFoundError: pass
+
+def release(data):
+    match=re.search(rb'^VERSION = "(\\d+(?:\\.\\d+)*)(?:\\+[^"\\r\\n]+)?"\\s*$',data or b"",re.M)
+    return tuple(int(n) for n in match[1].split(b".")) if match else ()
+
+# Serialize the stable-file comparison with its replacement across Forge mods.
+fd=os.open(os.path.join(d,".forge-install.lock"),os.O_CREAT|os.O_RDWR|getattr(os,"O_NOFOLLOW",0),0o600)
+with os.fdopen(fd,"r+b") as lock:
+    if os.name=="nt":
+        import msvcrt
+        msvcrt.locking(lock.fileno(),msvcrt.LK_LOCK,1)
+    else:
+        import fcntl
+        fcntl.flock(lock,fcntl.LOCK_EX)
+    stable=os.path.join(d,"forge.py")
+    old=read_cached(stable,os.name!="nt" or windows_private(d,"forge.py"))
+    if release(t)>=release(old): put(stable,old)
+p=os.path.join(d,pinned)
+put(p,read_cached(p,pinned_private))
+${RUN}`;
+
+const INSTALL_FILE = INSTALL.replace("base64.b64decode(pack)", "base64.b64decode(read_cached(pack) or b'')");
+
+// Windows limits the command line. The pack is staged in a private, exclusive file.
 const CHUNK = `import sys
-open(sys.argv[1],sys.argv[2]).write(sys.argv[3].encode("ascii"))`;
-// One python argument's worth: Windows' cmd line caps at 8,191 characters, and the
-// python call and its script take some of it.
+with open(sys.argv[1],"ab") as f: f.write(sys.argv[2].encode("ascii"))`;
 const CHUNK_SIZE = 3000;
 
 // What goes over to INSTALL: base64(zlib(text)). Linux caps one argument at 131,072 bytes;
@@ -237,25 +335,17 @@ export function packScript(text) {
   return base64(deflateSync(text));
 }
 
-export function versionOf(text) {
-  return /^VERSION = "([^"]+)"/m.exec(text ?? "")?.[1] ?? "dev";
-}
-
 // Where one install's pack is written on the machine it runs on, and that install only:
 // a file made by Python there (mkstemp) inside forge.py's own folder, which is private to
 // its owner (0700), so no other user can swap the pack before INSTALL_FILE runs it.
 // `appHome` is this window's machine's, but forge.py runs on `on`, which may not have that
 // folder, and two installs at once must not write the same file. The file is kept (not
 // unlinked and reopened by name); packFile removes it. The answer is its path, as JSON.
-const TMP = `import os,tempfile
-os.umask(0o077)
-${DIR}
-os.makedirs(d,mode=0o700,exist_ok=True)
-try: os.chmod(d,0o700)
-except OSError: pass
+const TMP = `${CACHE}
+import tempfile
 fd,p=tempfile.mkstemp(prefix="pack-",suffix=".packed",dir=d)
 os.close(fd)
-print('{"path": '+json.dumps(p)+'}')`;
+print(json.dumps({"path":p}))`;
 
 function parseOut(r, what) {
   try { return JSON.parse(r.stdout); }
@@ -267,8 +357,19 @@ function parseOut(r, what) {
 //   await forge(["pipelines", provider, host, repo, 60, 0], { on });
 // The script goes over once per machine and version; after that only a short boot does.
 // An answer with `error` is returned, not thrown: callers keep stale data and show why.
+export function routeNeedsReselect(p, shownLayout, mod) {
+  if (p?.forgeRoute === true) return false;
+  return Boolean((p?.asPane && (p.repo || p.host)) || (mod && p?.dockTo === mod)
+    || (!p?.overlay && shownLayout === "forge"));
+}
+
 export function forgeClient(h, scriptPath) {
-  let text = null, ver = null, packed = null; // packed only when an install needs it
+  let source, packed;
+  const mod = h.shared ? scriptPath.split("/").at(-2) : null;
+  const getSource = () => source ??= Promise.resolve(h.readTextFile(scriptPath)).then((text) => {
+    if (!text) throw new Error(`missing ${scriptPath}`);
+    return { text, digest: createHash("sha256").update(text).digest("hex") };
+  });
   const bins = new Map(); // machine -> the python that started there
   async function py(args, on) {
     const known = bins.get(on);
@@ -291,40 +392,33 @@ export function forgeClient(h, scriptPath) {
   // The pack, written to a file on `on` in CHUNK_SIZE pieces (Windows caps the whole
   // command line well below the pack of forge.py). A piece failing fails the install:
   // a silent gap would surface only as a zlib error, long after the cause.
-  async function packFile(on) {
-    const where = parseOut(await py(["-I", "-c", `import json\n${TMP}`], on), "python3");
+  async function packFile(on, digest, args) {
+    const where = parseOut(await py(["-I", "-c", TMP], on), "python3");
     if (!where?.path) throw new Error("couldn't name a temp file for the pack");
     const file = where.path;
     try {
       for (let i = 0; i < packed.length; i += CHUNK_SIZE) {
-        const r = await py(["-I", "-c", CHUNK, file, i ? "ab" : "wb", packed.slice(i, i + CHUNK_SIZE)], on);
+        const r = await py(["-I", "-c", CHUNK, file, packed.slice(i, i + CHUNK_SIZE)], on);
         if (r.code !== 0) throw new Error((r.stderr || `python3 exited ${r.code}`).trim());
       }
-      return parseOut(await py(["-I", "-c", INSTALL_FILE, ver, file], on), "python3");
+      return parseOut(await py(["-I", "-c", INSTALL_FILE, digest, file, ...args], on), "python3");
     } finally {
       try { await py(["-I", "-c", `import os,sys
 os.remove(sys.argv[1])`, file], on); } catch {}
     }
   }
   return async function forge(args, { on = null } = {}) {
-    if (text == null) {
-      text = await h.readTextFile(scriptPath);
-      if (!text) throw new Error(`missing ${scriptPath}`);
-      ver = versionOf(text);
+    if (routeNeedsReselect(h.props?.(), h.shared?.("layout"), mod)) {
+      throw new Error("Reopen Forge or select the project again to verify its web address.");
     }
-    for (let i = 0; i < 2; i++) {
-      const out = parseOut(await py(["-I", "-c", boot(ver), ...args.map(String)], on), "python3");
-      if (!out?.install) return out;
-      packed ??= packScript(text);
-      // Windows caps the whole command line (both args and program) well below the pack of
-      // forge.py, so there it goes to a file on the machine that runs it, in pieces. boot says
-      // which OS that machine is; elsewhere one argument holds it (Linux: 131,072 bytes).
-      const done = out.win && packed.length > 6000
-        ? await packFile(on)
-        : parseOut(await py(["-I", "-c", INSTALL, ver, packed], on), "python3");
-      if (!done?.ok) throw new Error(done?.error ?? "couldn't install forge.py");
-    }
-    throw new Error("couldn't install forge.py");
+    const { text, digest } = await getSource();
+    const argv = args.map(String);
+    const out = parseOut(await py(["-I", "-c", BOOT, digest, ...argv], on), "python3");
+    if (!out?.install) return out;
+    packed ??= packScript(text);
+    return out.win
+      ? packFile(on, digest, argv)
+      : parseOut(await py(["-I", "-c", INSTALL, digest, packed, ...argv], on), "python3");
   };
 }
 

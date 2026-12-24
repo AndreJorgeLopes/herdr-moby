@@ -6,7 +6,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Popover, Scrollbar } from "gpui-base";
 import { closeOverlay, layout, openOverlay, panes, props, run, setShared, shared, spaces } from "herdr";
-import { HEADER_PX, ago, agoAt, collapseMode, expandedSize, findBlocks, isCollapsed, isShown } from "./lib.js";
+import { HEADER_PX, ago, agoAt, collapseMode, expandedSize, findBlocks, isCollapsed, isShown, routeNeedsReselect } from "./lib.js";
 
 export { HEADER_PX };
 const SIZES = "forge.sizes"; // shared: block id -> its size before collapsing
@@ -101,8 +101,9 @@ export class Chrome {
     const b = this.block();
     if (!b) return;
     const { overlay: _o, ...p } = props() ?? {};
+    if (routeNeedsReselect(p, shared("layout"), this.mod)) return;
     openOverlay({ kind: "window", mod: this.mod, key: `${this.mod}:${b.id}`, keep: true,
-      width: this.size.width, height: this.size.height, props: { ...p, dockTo: b.id } });
+      width: this.size.width, height: this.size.height, props: { ...p, dockTo: b.id, forgeRoute: true } });
     run("layout.hide", { id: b.id });
     cx.notify();
   }
@@ -121,8 +122,10 @@ export class Chrome {
   // A copy of this panel as a pane beside the focused terminal: it drags, zooms and closes
   // like any pane and is saved with its tab.
   openAsPane() {
-    const { overlay: _o, dockTo: _d, ...p } = props() ?? {};
-    run("pane.split", { direction: "right", mod: this.mod, props: { ...p, asPane: true } });
+    const p = props() ?? {};
+    if (routeNeedsReselect(p, shared("layout"), this.mod)) return;
+    const { overlay: _o, dockTo: _d, ...pane } = p;
+    run("pane.split", { direction: "right", mod: this.mod, props: { ...pane, asPane: true, forgeRoute: true } });
   }
 
   // The header. title: string; count (a number or text such as "12/80"), sub (the project), at (ms of the data), loading,
@@ -151,7 +154,8 @@ export class Chrome {
         ? div().w(20).flex_none().text_size(12).text_color(t.muted).flex().justify_center().child(div().frames(SPIN, 90))
         : icon("refresh", "↻", at ? `Refresh · updated ${agoAt(at)}` : "Refresh",
           (cx) => onRefresh(cx))))
-      .when(this.hovered && where === "block" && Boolean(this.block()), (e) => e
+      .when(this.hovered && where === "block" && Boolean(this.block())
+        && !routeNeedsReselect(props(), shared("layout"), this.mod), (e) => e
         .child(icon("pane", "⧉", "Open as a pane", () => this.openAsPane()))
         .child(icon("detach", "↗", "Detach into a window", (cx) => this.detach(cx))))
       .when(where === "window", (e) => e.child(icon("dock", "↙", "Dock it back", () => this.dock())))

@@ -21,7 +21,7 @@ import { button, capScroll, pill } from "./ui.js";
 // forge.json in Herdr's folder; see window.js.
 
 const LAYOUT = "forge";
-const STATE = "forge-window.state"; // shared: { project, previous }
+const STATE = "forge-window.state"; // shared: { project, previous, checkedAuthority }
 // The bar's "Other project" list: how long a space's repo is trusted before it is looked up
 // again (seconds; SPACES_RETRY after a failed look), and how long one look may take (ms).
 // RESOLVE_STALL (ms): a look still marked waiting after this was interrupted (herdr-app's
@@ -90,8 +90,17 @@ async function writeLayout(candidate, config, selection = null) {
 async function show(candidate, config) {
   const project = await writeLayout(candidate, config);
   const now = shared("layout");
-  save({ project, ...(now && now !== LAYOUT ? { previous: now } : {}) });
+  save({ project, checkedAuthority: true, ...(now && now !== LAYOUT ? { previous: now } : {}) });
   if (now !== LAYOUT) run("layout.switch", { name: LAYOUT });
+}
+
+// Old previews saved only a hostname, so their previous origin must be read again.
+async function restore(config) {
+  const saved = state();
+  const project = rememberedProject(saved.project, config.forges);
+  if (saved.checkedAuthority || !project?.folder) return saved.checkedAuthority ? project : null;
+  const found = await resolve({ on: project.on, cwd: project.folder }, config);
+  return rememberedProject(found, config.forges);
 }
 
 function back() {
@@ -110,7 +119,7 @@ export default class Forge extends View {
         if (shared("layout") === LAYOUT) back();
         else {
           const config = await readConfig();
-          let project = rememberedProject(state().project, config.forges);
+          let project = await restore(config).catch(() => null);
           if (!project) {
             const where = focusedFolder();
             const found = where ? await resolve(where, config).catch(() => null) : null;
@@ -141,7 +150,21 @@ export default class Forge extends View {
     // What repo each space is in, for the "Other project" list: space id -> { key (the
     // space's machine and folder: spaceFolder), at, waiting, ok, fields (RESOLVE's), on }.
     this.known = new Map();
-    cx.spawn(async (cx) => { this.config = await readConfig(); this.configReady = true; cx.notify(); });
+    cx.spawn(async (cx) => {
+      this.config = await readConfig();
+      if (state().project && !state().checkedAuthority) {
+        const project = await restore(this.config).catch(() => null);
+        if (!project) {
+          back();
+          toast("Forge could not verify the saved checkout. Open Forge again from a trusted repository.");
+          return;
+        }
+        try { await show(project, this.config); }
+        catch (e) { toast(msg(e), "error"); }
+      }
+      this.configReady = true;
+      cx.notify();
+    });
     this.scan(cx);
     // Follow the focused terminal: when the focus moves to another repo, show that
     // project's Forge. Only a change of focus acts, so a project picked with "Other

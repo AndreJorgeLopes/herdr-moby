@@ -2,7 +2,7 @@
 #
 # The mods run it on the machine where the forge's CLI is logged in (glab for GitLab,
 # gh for GitHub). It keeps one SQLite database per project:
-#   ~/.local/share/herdr-forge/<host>/<owner__project>.db
+#   ~/.local/share/herdr-forge/projects-v2/<forge-host-key>/<project-key>.db
 # and answers each command with one JSON object on stdout. Reads take a max age in
 # seconds: an answer that fresh comes from the database, and while one process fetches,
 # the others get the last answer instead of fetching too. Writes go to the forge first
@@ -19,7 +19,7 @@
 
 VERSION = "0.1.9+bd846d84f565"
 
-import bisect, json, os, random, re, sqlite3, subprocess, sys, time, urllib.parse
+import bisect, hashlib, json, os, random, re, sqlite3, subprocess, sys, time, urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -2070,15 +2070,17 @@ class Project:
     def __init__(self, provider, host, repo):
         if provider not in PROVIDERS:
             raise RuntimeError(f"unsupported forge {provider}")
-        # Both become folder names under HOME and arguments to glab/gh: a host is letters
-        # and digits with dots or hyphens inside, and no path segment starts with "." or
-        # "-" (no "..", no hidden files, nothing that reads as an option).
+        # The CLI takes a hostname, not a port. A repo path starts with neither "." nor "-".
         if (not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?", host) or ".." in host
                 or not re.fullmatch(r"\w[\w.-]*(/\w[\w.-]*)+", repo)):
             raise RuntimeError(f"bad project {host}/{repo}")
-        self.host, self.repo = host, repo
+        self.host, self.repo = host.lower(), repo
         self.nocli = False  # set when the forge's CLI is missing; main() adds it to the answer
-        self.db = connect(os.path.join(HOME, host, repo.replace("/", "__") + ".db"), MIGRATIONS)
+        instance = hashlib.sha256(f"{provider}:{self.host}".encode("utf-8")).hexdigest()
+        self.cache_dir = os.path.join(HOME, "projects-v2", instance)
+        key = hashlib.sha256(repo.encode("utf-8")).hexdigest()
+        # Old filenames do not prove which project owns their cached rows.
+        self.db = connect(os.path.join(self.cache_dir, key + ".db"), MIGRATIONS)
         self.forge = PROVIDERS[provider](self)
         self.sep = self.meta("scope_sep", self.forge.sep)
 
@@ -2096,9 +2098,9 @@ class Project:
         self.db.commit()
         return {"ok": True}
 
-    # Rate limits are per account and host, so the pause is too: one file per host.
+    # Projects on the same provider and host share a rate-limit pause.
     def _backoff_file(self):
-        return os.path.join(HOME, self.host, "backoff")
+        return os.path.join(self.cache_dir, "backoff")
 
     def check_backoff(self):
         try:

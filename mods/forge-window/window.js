@@ -100,7 +100,7 @@ export function forgeLayout(project, config = {}, kept = [], selected = selected
     id: `forge-${p.name}`, type: "block",
     ...(p.px ? { size: { px: p.px } } : p.weight ? { size: { weight: p.weight } } : {}),
     content: { mod: p.mod, props: { ...props, ...(own[p.name] ?? {}),
-      provider: base.provider, host: base.host, repo: base.repo } },
+      provider: base.provider, host: base.host, repo: base.repo, forgeRoute: true } },
   });
   // Velocity gets the project's checkout too, so it shows this project rather than the
   // focused terminal's (without a folder it follows focus).
