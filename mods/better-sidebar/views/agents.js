@@ -412,7 +412,12 @@ export class Agents {
       .child(this.status(t, { status: st }, compact));
   }
 
+  // Unread takes the status slot, so a row carries one mark and the column stays aligned.
+  // A working or blocked agent keeps its own mark: that state is louder than "not read".
   status(t, a, compact = false) {
+    if (unread().includes(a.address) && (a.status === "idle" || a.status === "done"))
+      return div().flex_none().w(14).h(18).flex().items_center().justify_center()
+        .child(div().size(7).rounded(4).bg(t.blocked));
     return statusMark(t, a.status, compact);
   }
 
@@ -713,17 +718,20 @@ export class Agents {
             : this.agentIcon(a, pic, subs),
         ),
       )
-      .when(unread().includes(a.address), (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.blocked)))
       .child(this.agentName(a, view, t))
       .when(Boolean(machine), (el) =>
         el.child(div().text_size(TEXT.badge).text_color(t.dim).child(machine)),
       )
       .when(subs.length > 0, (el) => el.child(this.foldButton(a, subs, t)))
       .when(hovered, (el) => el.child(this.pinButton(a, t)))
+      // A fixed width, right-aligned: "34m" used to push the status column right of every
+      // "8d" above it. The width belongs to the cell, not to the text.
       .when(!hovered && Boolean(when), (el) =>
         el.child(
-          div()
+          h_flex()
             .flex_none()
+            .w(30)
+            .justify_end()
             .text_size(TEXT.caption)
             .text_color(t.dim)
             .child(duration(view.now - when)),
