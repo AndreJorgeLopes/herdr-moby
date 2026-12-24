@@ -23,9 +23,9 @@ import { findNode, hasSpacesView } from "./find-node.js";
 import { faced, sessionTitle } from "./faces.js";
 
 // Created once at load: input state cannot be built during render.
-const AGENT_QUERY = InputState.new({ value: "" });
+const AGENT_QUERY = InputState.new({ placeholder: "Search sessions, spaces, folders", value: "" });
 AGENT_QUERY.on("change", () => setShared("bs.query", AGENT_QUERY.value()));
-import { rowShape, statusHue, spaceHue } from "./style.js";
+import { rowShape, statusHue, spaceHue, tint, matches } from "./style.js";
 import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption } from "./ui.js";
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
@@ -417,7 +417,7 @@ export class Agents {
   }
 
   render() {
-    const t = theme();
+    const t = tint(theme(), styleName());
     const view = this.readView();
     // A spaces list in the layout owns agent order (views/spaces.js).
     if (!hasSpacesView(layout())) setAgentOrder(view.list.map((a) => a.address));
@@ -470,11 +470,22 @@ export class Agents {
     const sort = sortOf();
     const all = terminals();
     const now = Date.now();
-    const query = String(shared("bs.query") ?? "").trim().toLowerCase();
+    const query = shared("bs.query") ?? "";
     const label = agentLabel();
+    // A session is found by its title, its space, its program, its folder or its address,
+    // and a query without spaces still matches a title that has them.
+    const tabOf = (a) => spaces().find((s) => s.id === a.space)?.tabs?.find((c) => c.id === a.tab);
     const hit = (a) =>
-      !query ||
-      [label(a), a.space_name, a.program?.name, a.address].some((x) => String(x ?? "").toLowerCase().includes(query));
+      matches(query, [
+        label(a),
+        a.title,
+        tabOf(a)?.name,
+        a.space_name,
+        a.space,
+        a.program?.name,
+        a.cwd,
+        a.address,
+      ]);
     const listedAgents = agents().filter((a) => fresh(a, now) && hit(a));
     this.listed = new Map(listedAgents.map((a) => [a.address, a.status]));
     this.paneOf = new Map(listedAgents.map((a) => [a.address, a.pane]));
