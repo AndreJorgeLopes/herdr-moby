@@ -101,12 +101,28 @@ function rememberFocus(id) {
   const list = [...(s.list ?? []).slice(0, s.at + 1).filter((x) => x !== id), id].slice(-40);
   setShared("zz.focus-nav", { list, at: list.length - 1 });
 }
+// A step with nothing at the end of it is shown disabled rather than doing nothing.
+function canStep(dir) {
+  const s = nav();
+  const at = (s.at ?? -1) + dir;
+  return at >= 0 && at < (s.list?.length ?? 0);
+}
 function stepFocus(dir) {
   const s = nav();
   const at = (s.at ?? -1) + dir;
   if (at < 0 || at >= (s.list?.length ?? 0)) return;
   setShared("zz.focus-nav", { list: s.list, at });
   run("tab.select", { id: s.list[at] });
+}
+
+// What a rename starts from: the name on screen. A tab someone named keeps that name,
+// not the automatic title it was created with.
+function seedFor(id) {
+  const s = spaces().find((x) => x.tabs?.some((c) => c.id === id));
+  const c = s?.tabs.find((x) => x.id === id);
+  if (!c) return "";
+  const lead = panes().find((x) => x.tab === id && x.program?.agent) ?? panes().find((x) => x.tab === id);
+  return c.named ? c.name : sessionTitle(lead?.title) || c.name || "";
 }
 
 // Closing the last tab of a worktree space removes the worktree instead (the dialog checks first).
@@ -168,7 +184,8 @@ export default class Tabs extends View {
     const p0 = props();
     if (p0?.rename) {
       const lead = panes().find((x) => x.tab === p0.rename && x.program?.agent) ?? panes().find((x) => x.tab === p0.rename);
-      const seed = p0.seed ?? sessionTitle(lead?.title);
+      // A tab someone already renamed keeps that name: the seed is what the strip shows.
+      const seed = p0.seed ?? (p0.rename ? seedFor(p0.rename) : sessionTitle(lead?.title));
       this.input = InputState.new({ value: seed });
       if (seed) this.input.set_selected_range({ start: 0, end: seed.length });
       this.input.on("change", (_e, cx) => cx.notify());
@@ -187,9 +204,7 @@ export default class Tabs extends View {
         else if (c === "close-pane" || c.startsWith("close-pane:")) closePane(c.slice("close-pane:".length), cx, c === "close-pane");
         else if (c.startsWith("rename-tab:")) {
           const id = c.slice("rename-tab:".length);
-          const lead = panes().find((p) => p.tab === id && p.program?.agent) ?? panes().find((p) => p.tab === id);
-          // The input starts at the automatic name, so a shorter version keeps the shape.
-          openOverlay({ mod: "my-tabs", kind: "popup", width: 340, height: 64, props: { rename: id, seed: sessionTitle(lead?.title) } });
+          openOverlay({ mod: "my-tabs", kind: "popup", width: 340, height: 64, props: { rename: id, seed: seedFor(id) } });
         }
       }
     });
@@ -237,8 +252,14 @@ export default class Tabs extends View {
     const shown = (space?.tabs ?? []).filter(tab => !tab.settled || tab.active);
     rememberFocus(space?.tabs?.find((x) => x.active)?.id);
     const stop = (_e, cx) => cx.stop_propagation();
-    const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-      .on_mouse_down("left", stop).on_click(action).child(label);
+    // A disabled step is dimmed and does nothing, as in an editor: no forward arrow that
+    // silently fails when there is nothing ahead.
+    const button = (id, label, action, enabled = true) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6)
+      .text_color(enabled ? t.dim : t.chrome)
+      .when(enabled, el => el.hover(s => s.bg(t.hover).text_color(t.foreground)))
+      .on_mouse_down("left", stop)
+      .on_click(() => { if (enabled) action(); })
+      .child(label);
     const item = (c, i) => {
       const lead = panes().find(p => p.tab === c.id && p.program?.agent) ?? panes().find(p => p.tab === c.id);
       const program = lead?.program;
@@ -266,7 +287,7 @@ export default class Tabs extends View {
           // Opening a session reads it: the dot goes away with the visit.
           const list = shared("bs.unread") ?? [];
           if (lead?.terminal && list.includes(lead.terminal)) setShared("bs.unread", list.filter((x) => x !== lead.terminal));
-          if (e.click_count === 2) openOverlay({ mod: "my-tabs", kind: "popup", width: 340, height: 64, props: { rename: c.id, seed: sessionTitle(live) } });
+          if (e.click_count === 2) openOverlay({ mod: "my-tabs", kind: "popup", width: 340, height: 64, props: { rename: c.id, seed: seedFor(c.id) } });
         })
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
@@ -276,10 +297,15 @@ export default class Tabs extends View {
         .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "my-menu", kind: "popup", width: 300, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().child(c.zoomed ? `${name} Z` : name))
-        .when(unread, el => el.child(div().size(6).rounded(3).flex_none().bg(t.blocked)))
-        .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
-        .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
-        .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); closeTab(c.id, cx); }).child(svg("mods/pane/close.svg").size(12))))
+        // One mark per tab: unread takes the status slot only where nothing louder is running.
+        .when(unread && c.status !== "working" && c.status !== "blocked", el => el.child(div().size(7).rounded(4).flex_none().bg(t.blocked)))
+        .when(!unread && c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
+        .when(!unread && (c.status === "blocked" || c.status === "done"), el => el.child(div().size(6).rounded(3).bg(t[c.status])))
+        // The close control is an action, so it wears the pointer, not the tab's grab cursor.
+        .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).cursor_pointer()
+          .on_mouse_down("left", stop)
+          .on_click((_e, cx) => { cx.stop_propagation(); closeTab(c.id, cx); })
+          .child(svg("mods/pane/close.svg").size(12))))
         // A: the accent sits under the tab, as a 2 px border.
         .when(st === "A", el => el.border_b(2).border_color(c.active ? t.accent : t.chrome));
     };
@@ -304,15 +330,16 @@ export default class Tabs extends View {
         }).child(svg(icon).size(14)).child(label);
     };
     return h_flex().size_full().min_w(0).px(10).pl(lightsPadding).gap(3).items_center().bg(t.chrome).border_b(1).border_color(t.border)
+      // The strip scrolls, it does not page: a wheel over the tabs used to jump tabs, so a
+      // person with more tabs than fit could not reach the hidden ones.
       .on_mouse_up("left", () => { this.pressed = null; })
-      .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) run(e.delta.y > 0 ? "tab.prev" : "tab.next"); })
       .when(Boolean(sidebar), el => el.child(button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(15), () => run("layout.toggle", { id: "sidebar" }))
         .tooltip(sidebar.hidden ? "Show sidebar" : "Hide sidebar")))
       // Three ways back: reopen the last closed tab, then the tab shown before this one, then forward.
       .child(h_flex().id("tab-step").flex_none().gap(1).items_center()
         .child(button("tab-reopen", "↩", () => reopenLast()))
-        .child(button("tab-prev", "‹", () => stepFocus(-1)))
-        .child(button("tab-next", "›", () => stepFocus(1))))
+        .child(button("tab-prev", "‹", () => stepFocus(-1), canStep(-1)))
+        .child(button("tab-next", "›", () => stepFocus(1), canStep(1))))
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "my-new-menu", kind: "popup", width: 250, height: 543 })))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))

@@ -37,7 +37,7 @@ import { readGroups, groupTint, isFolded, setFold, toggleFold, fileUnder, newGro
 import { Input, InputState } from "gpui-base";
 import { faced } from "./faces.js";
 import { tint, matches, styleName } from "./style.js";
-import { statusMark } from "./agents.js";
+import { statusMark, agentLabel } from "./agents.js";
 
 // Created once at load: input state cannot be built during render.
 const SPACE_QUERY = InputState.new({ placeholder: "Search spaces, projects, sessions", value: "" });
@@ -548,7 +548,14 @@ export class Spaces {
   searched(rows) {
     const q = shared("bs.space-query") ?? "";
     if (!String(q).trim()) return rows;
-    return rows.filter((r) => (r.w.tabs ?? []).some((c) => matches(q, [c.name, c.title])));
+    const label = agentLabel();
+    // A tab that was never named carries a number; what the row shows is the session's own
+    // title, which lives on the agent. Without it, searching a session found nothing.
+    const hit = (r) => {
+      if ((r.w.tabs ?? []).some((c) => matches(q, [c.name, c.title]))) return true;
+      return agents().some((a) => a.space === r.w.id && matches(q, [label(a), a.title, a.program?.name]));
+    };
+    return rows.filter(hit);
   }
 
   searchBox(t) {

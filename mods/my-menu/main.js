@@ -137,47 +137,129 @@ const settledIn = (space) => (spaces().find((s) => s.id === space)?.tabs ?? []).
 const unread = () => shared("bs.unread") ?? [];
 const isUnread = (tab) => unread().includes(panes().find((p) => p.tab === tab)?.terminal);
 
-// The session id the omp hook wrote on the terminal, so the fork is this session, not the newest one.
-const sessionOf = (terminal) =>
-  terminals().find((t) => t.address === terminal)?.labels?.["herdr.session"] ?? "";
+// `terminals()` does not carry labels (`hc ls` reports them as null), so the label the omp hook
+// wrote is read from `hc get`, which does. Without this the fork fell back to "newest session".
+const hcBin = () => `${home()}/.local/bin/hc`;
+const sessionOf = async (terminal) => {
+  if (!terminal) return "";
+  const r = await exec(hcBin(), ["get", terminal, "--json"]).catch(() => null);
+  if (!r || r.code !== 0) return "";
+  try {
+    return JSON.parse(r.stdout ?? "{}")?.labels?.["herdr.session"] ?? "";
+  } catch {
+    return "";
+  }
+};
+
+// Sessions that started before the hook existed carry no label. omp records every session in
+// one table, so a tab with no label can still be resolved: only when exactly ONE session in
+// that folder was touched in the last half hour, which cannot be somebody else's agent.
+const resolveSession = async (terminal, cwd) => {
+  const label = await sessionOf(terminal);
+  if (label) return label;
+  if (!cwd) return "";
+  const db = `${home()}/.omp/agent/agent.db`;
+  const since = Math.floor(Date.now() / 1000) - 1800;
+  const q = `select id from threads where cwd='${cwd.replace(/'/g, "''")}' and updated_at>${since} order by updated_at desc limit 2`;
+  const r = await exec("sqlite3", ["-json", db, q]).catch(() => ({ code: -1, stdout: "" }));
+  const rows = r?.code === 0 ? JSON.parse(r.stdout || "[]") : [];
+  logLine(`resolve terminal=${terminal} cwd=${cwd} recent=${rows.length} label=${label || "-"}`);
+  return rows.length === 1 ? rows[0].id : "";
+};
+
+// A letter per row: type it and that row is chosen, without moving the cursor first.
+// The first letter of the label, except where a keyword says more ("Mark as unread" is U).
+function letterMap(list) {
+  const used = new Set();
+  return list.map((it) => {
+    const l = String(it[0]).toLowerCase();
+    const hint =
+      l.includes("unread") || l.includes("as read") ? "u"
+      : l.startsWith("move") ? "m"
+      : l.startsWith("new") ? "n"
+      : l.startsWith("close") ? "c"
+      : (l.match(/[a-z]/g) ?? []).join("");
+    for (const ch of hint) {
+      const up = ch.toUpperCase();
+      if (!used.has(up)) { used.add(up); return up; }
+    }
+    return "";
+  });
+}
+
+// A GUI app does not inherit a login PATH: omp-fork lives in ~/.local/bin, so it is named
+// outright and checked once. Without this the fork ran, found nothing, and said nothing.
+let forkBin = null;
+const findFork = async (on) => {
+  if (forkBin) return forkBin;
+  const guess = `${home()}/.local/bin/omp-fork`;
+  const r = await exec("sh", ["-c", `[ -x "${guess}" ] && echo yes || command -v omp-fork || true`], on ? { on } : {});
+  forkBin = String(r.stdout ?? "").trim().split("\n").pop() || "omp-fork";
+  return forkBin;
+};
+
+// Failures land in one file, so a move that did nothing can be read afterwards.
+const logLine = (text) => {
+  const dir = `${home()}/.local/state/herdr-moby`;
+  void exec("sh", ["-c", `mkdir -p "${dir}" && printf '%s\\t%s\\n' "$(date -u +%FT%TZ)" '${String(text).replace(/'/g, "")}' >> "${dir}/menu.log"`]);
+};
 
 // omp-fork opens a copy of a session in its own tab, in the session's folder and profile.
-const fork = (pane) => {
+const fork = async (pane) => {
   const row = panes().find((p) => p.pane === pane);
   const cwd = row?.cwd;
-  const id = sessionOf(row?.terminal);
-  void exec("omp-fork", id ? [id] : [], cwd ? { cwd } : {});
+  const bin = await findFork();
+  const sid = await resolveSession(row?.terminal, cwd);
+  logLine(`fork binary=${bin} id=${sid || "-"} cwd=${cwd || "-"}`);
+  if (!sid) return notify({ title: "Fork needs this session's id", body: "Start a message in the tab, or run Fork from the tab menu.", level: "warning" });
+  const r = await exec(bin, [sid], cwd ? { cwd } : {}).catch((e) => ({ code: -1, stderr: String(e) }));
+  if (!r || r.code !== 0)
+    notify({ title: "Fork failed", body: String(r?.stderr || r?.stdout || "no output").trim().slice(0, 140), level: "error" });
 };
 
 // Beta: fork the session into the chosen space, then close this tab so the session
 // continues there instead of running twice. A tab that never landed keeps this one: an
 // empty session used to vanish when the close ran before the fork existed.
-const moveSpace = (tab, space, target, base = null, tries = 0) => {
+const moveSpace = async (cx, tab, space, target, base = null, tries = 0) => {
   if (!target) return;
   const pane = panes().find((p) => p.tab === tab);
-  const id = sessionOf(pane?.terminal);
   const cwd = pane?.cwd;
+  const id = await resolveSession(pane?.terminal, cwd);
+  logLine(`move tab=${tab} target=${target} id=${id || "-"} cwd=${cwd || "-"} try=${tries}`);
   // Without this session's own id, omp-fork would fork the newest session in the folder,
   // which is how a shell tab once moved somebody else's agent.
   if (!id) {
-    notify("This tab has no omp session to move. Start a session in it first.");
+    notify({
+      title: "This tab has no omp session to move",
+      body: "It is a shell, or a session that has not sent a message yet.",
+      level: "warning",
+    });
     return;
   }
   const count = () => spaces().find((s) => s.id === target)?.tabs?.length ?? 0;
   // The count taken before the fork is the only honest baseline: comparing against zero
   // would close this tab even when the fork never appeared.
   const start = base ?? count();
-  if (!tries) {
-    void exec("omp-fork", id ? [id, "--space", target, "--no-focus"] : ["--space", target, "--no-focus"], cwd ? { cwd } : {});
-  }
-  setTimeout(() => {
-    if (count() > start) {
-      run("tab.close", { id: tab });
-      return;
+  if (!tries)
+    void (async () => {
+      const bin = await findFork();
+      const r = await exec(bin, [id, "--space", target, "--no-focus"], cwd ? { cwd } : {}).catch((e) => ({ code: -1, stderr: String(e) }));
+      logLine(`move exec=${bin} code=${r?.code ?? "?"} out=${String(r?.stdout ?? "").trim().slice(0, 120)} err=${String(r?.stderr ?? "").trim().slice(0, 160)}`);
+    })();
+  // No setTimeout in a mod: waiting is a timer or an awaited command. This waited with
+  // setTimeout, which threw, so the close after a move never ran at all.
+  void cx.spawn(async () => {
+    for (let round = 0; round < 4; round++) {
+      await exec("sleep", ["1.2"]).catch(() => null);
+      if (count() > start) {
+        logLine(`move ok tab=${tab} -> ${target}, closing the original`);
+        run("tab.close", { id: tab });
+        return;
+      }
     }
-    // Four tries, then the tab stays: a lost tab is worse than a second one.
-    if (tries < 4) moveSpace(tab, space, target, start, tries + 1);
-  }, 1200);
+    logLine(`move gave up tab=${tab} target=${target} start=${start} now=${count()}`);
+    notify({ title: "Move did not land", body: "This tab stays here. Log: ~/.local/state/herdr-moby/menu.log", level: "warning" });
+  });
 };
 
 function menuIcon(it) {
@@ -244,7 +326,7 @@ export default class Menu extends View {
       setShared("ui.style", it[2]?.style);
     }
     else if (it[1] === "zz.fork") fork(it[2]?.pane);
-    else if (it[1] === "zz.move-space") moveSpace(it[2]?.tab, it[2]?.space, it[2]?.target);
+    else if (it[1] === "zz.move-space") void moveSpace(cx, it[2]?.tab, it[2]?.space, it[2]?.target);
     else if (it[1] === "zz.toggle-unread") {
       const address = it[2]?.address ?? panes().find((p) => p.tab === it[2]?.tab)?.terminal;
       if (!address) return;
@@ -258,6 +340,7 @@ export default class Menu extends View {
   render(cx) {
     const t = theme();
     const list = items(props(), this.git);
+    const letters = letterMap(list);
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
@@ -271,6 +354,14 @@ export default class Menu extends View {
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
         else if (e.key === "enter") this.choose(this.at, cx);
         else if (e.key === "escape") closeOverlay(props().overlay);
+        else if (e.key.length === 1) {
+          // A letter picks its row outright: the menu is a list of commands, so typing
+          // the letter that row shows is the same act as clicking it.
+          const i = letters.indexOf(e.key.toUpperCase());
+          if (i < 0) return;
+          this.at = i;
+          this.choose(i, cx);
+        }
         else return;
         cx.notify();
       })
@@ -294,7 +385,7 @@ export default class Menu extends View {
             // In a submenu every row starts with an arrow: the list is the child of an entry.
             .child(div().flex_1().child(props()?.tab === "sub" ? `›  ${it[0]}` : it[0]))
             // A submenu shows the arrow where a keybind would be: it opens another list.
-            .child(div().text_size(11).text_color(t.dim).child(it[1] === "zz.submenu" ? "›" : shortcut(it[1], it[2])))),
+            .child(div().text_size(11).text_color(t.dim).child(it[1] === "zz.submenu" ? "›" : shortcut(it[1], it[2]) || letters[i]))),
         ),
       );
   }
