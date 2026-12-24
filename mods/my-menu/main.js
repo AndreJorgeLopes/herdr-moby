@@ -5,7 +5,7 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { home, focused as focusedNow, run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared } from "herdr";
+import { home, focused as focusedNow, run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared, notify } from "herdr";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -112,10 +112,18 @@ function items(p, git) {
         // At home, not in the focused (maybe worktree) folder: a second space there shares its removal.
         ["New space", "space.new", newSpaceArgs()],
         ["Keybinds", "app.help", {}],
-        ["Theme: graphite", "app.theme", { name: "graphite" }],
-        ["Theme: ink", "app.theme", { name: "ink" }],
-        ["Theme: moss", "app.theme", { name: "moss" }],
-        ["Theme: atom one dark", "app.theme", { name: "atom-one-dark" }],
+        // One layout, many looks: the palette and the shape switch here, not by editing layouts.
+        ["Look…", "zz.submenu", { title: "Look", items: [
+          ["Palette: Ember (warm)", "app.theme", { name: "moby-ember" }],
+          ["Palette: Purple (violet)", "app.theme", { name: "moby-purple" }],
+          ["Palette: Cobalt (blue)", "app.theme", { name: "moby-cobalt" }],
+          ["Palette: Teal (sea)", "app.theme", { name: "moby-teal" }],
+          ["Shape: Liquid glass", "zz.style", { style: "B2" }],
+          ["Shape: Framed card", "zz.style", { style: "B1" }],
+          ["Shape: Quiet rule", "zz.style", { style: "B3" }],
+          ["Shape: Dense ledger", "zz.style", { style: "A" }],
+          ["Shape: Color rail", "zz.style", { style: "C" }],
+        ] }],
       ];
   }
 }
@@ -149,6 +157,12 @@ const moveSpace = (tab, space, target, base = null, tries = 0) => {
   const pane = panes().find((p) => p.tab === tab);
   const id = sessionOf(pane?.terminal);
   const cwd = pane?.cwd;
+  // Without this session's own id, omp-fork would fork the newest session in the folder,
+  // which is how a shell tab once moved somebody else's agent.
+  if (!id) {
+    notify("This tab has no omp session to move. Start a session in it first.");
+    return;
+  }
   const count = () => spaces().find((s) => s.id === target)?.tabs?.length ?? 0;
   // The count taken before the fork is the only honest baseline: comparing against zero
   // would close this tab even when the fork never appeared.
@@ -225,6 +239,10 @@ export default class Menu extends View {
       const id = it[2]?.tab;
       if (id) openOverlay({ mod: "my-tabs", kind: "popup", width: 340, height: 64, props: { rename: id } });
     }
+    else if (it[1] === "zz.style") {
+      // The shape lives in shared state: every my-tabs and better-sidebar instance reads it.
+      setShared("ui.style", it[2]?.style);
+    }
     else if (it[1] === "zz.fork") fork(it[2]?.pane);
     else if (it[1] === "zz.move-space") moveSpace(it[2]?.tab, it[2]?.space, it[2]?.target);
     else if (it[1] === "zz.toggle-unread") {
@@ -273,8 +291,10 @@ export default class Menu extends View {
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.choose(i, cx))
             .child(svg(menuIcon(it)).size(14).flex_none().text_color(t.muted))
-            .child(div().flex_1().child(it[0]))
-            .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),
+            // In a submenu every row starts with an arrow: the list is the child of an entry.
+            .child(div().flex_1().child(props()?.tab === "sub" ? `›  ${it[0]}` : it[0]))
+            // A submenu shows the arrow where a keybind would be: it opens another list.
+            .child(div().text_size(11).text_color(t.dim).child(it[1] === "zz.submenu" ? "›" : shortcut(it[1], it[2])))),
         ),
       );
   }

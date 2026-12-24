@@ -543,21 +543,12 @@ export class Spaces {
     return this.sized(el, key);
   }
 
-  // A spaces filter: a space is found by its own name, its project, or by a session inside
-  // it, so "trip wide" finds the space that holds that tab.
+  // A spaces filter finds a space by a session inside it, never by the space's own title:
+  // a space called "Bedrock migration" must not answer a search for "at".
   searched(rows) {
     const q = shared("bs.space-query") ?? "";
     if (!String(q).trim()) return rows;
-    return rows.filter((r) =>
-      matches(q, [
-        r.w.name,
-        r.g?.name,
-        // The repo key is a [machine, path] pair; only its folder name is a name to search.
-        String(r.g?.repo ?? "").split(",").pop()?.replace(/["\]]/g, "").split("/").filter(Boolean).pop(),
-        r.w.machine,
-        ...(r.w.tabs ?? []).flatMap((c) => [c.name, c.title]),
-      ]),
-    );
+    return rows.filter((r) => (r.w.tabs ?? []).some((c) => matches(q, [c.name, c.title])));
   }
 
   searchBox(t) {
