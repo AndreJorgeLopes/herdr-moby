@@ -126,8 +126,10 @@ export class SpaceAgents {
   rows(spaceId, t, indent) {
     // While the spaces box holds a query, a space shows only the sessions that match it.
     const q = shared("bs.space-query") ?? "";
+    // The folder's own name, not its path: "/Users/…/dev" made every row match "dev".
+    const folder = (p) => String(p ?? "").split("/").filter(Boolean).pop() ?? "";
     const keep = (a) =>
-      matches(q, [this.name(a), this.label(a), a.title, a.program?.name, a.cwd, a.address]);
+      matches(q, [this.name(a), this.label(a), a.title, a.program?.name, folder(a.cwd), a.address]);
     return (this.view.bySpace.get(spaceId) ?? []).filter(keep).flatMap((a) => {
       const subs = subTree(this.view.all, a.address);
       const row = this.agentRow(a, subs, t, indent);
@@ -203,6 +205,8 @@ export class SpaceAgents {
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(idle ? t.muted : t.foreground).child(this.name(a)))
       .when(subs.length > 0, (el) => el.child(this.foldButton(a, subs, t)))
       .when(Boolean(when), (el) => el.child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(duration(this.now - when))))
+      // Unread reads in both places: a dot by the name, and the same dot in the status column.
+      .when(unread().includes(a.address), (el) => el.child(div().flex_none().size(5).rounded(3).bg(t.blocked)))
       .child(statusMark(t, this.shownStatus(a, subs)));
   }
 

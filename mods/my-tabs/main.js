@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, Input, InputState } from "gpui-base";
-import { spaces, panes, run, openOverlay, closeOverlay, props, theme, window, shared, layout, settings, exec, focused, nextCommand, terminals } from "herdr";
+import { spaces, panes, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, exec, focused, nextCommand, terminals } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -66,6 +66,45 @@ async function isWorktree(s) {
   return top.code === 0 && common.code === 0 && common.stdout.trim() !== `${top.stdout.trim()}/.git`;
 }
 
+// The tabs closed in this window, newest last: enough to bring one back, nothing else.
+const closedTabs = () => shared("zz.closed-tabs") ?? [];
+function rememberClosed(id) {
+  const s = spaces().find((x) => x.tabs.some((c) => c.id === id));
+  const c = s?.tabs.find((x) => x.id === id);
+  if (!s || !c) return;
+  const row = panes().find((p) => p.tab === id);
+  const session = terminals().find((k) => k.address === row?.terminal)?.labels?.["herdr.session"] ?? "";
+  const rest = closedTabs().filter((x) => !(x.space === s.id && x.name === c.name && x.session === session));
+  setShared("zz.closed-tabs", [...rest, { space: s.id, name: c.name, folder: row?.cwd || s.folder, session }].slice(-12));
+}
+
+// Back to the last closed tab of this space; an agent session resumes instead of a bare shell.
+function reopenLast() {
+  const s = spaces().find((x) => x.active);
+  const list = closedTabs().filter((x) => x.space === s?.id);
+  const last = list[list.length - 1];
+  if (!last) return;
+  setShared("zz.closed-tabs", closedTabs().filter((x) => x !== last));
+  const argv = last.session ? ["omp", "--resume", last.session] : undefined;
+  run("tab.new", { name: last.name, space: last.space, folder: last.folder, ...(argv ? { argv } : {}) });
+}
+
+// Which tab was shown before this one, so a detour costs one click.
+const focusHistory = () => shared("zz.focus-history") ?? [];
+function rememberFocus(id) {
+  if (!id) return;
+  const h = focusHistory();
+  if (h[h.length - 1] === id) return;
+  setShared("zz.focus-history", [...h.filter((x) => x !== id), id].slice(-40));
+}
+function stepFocus(dir) {
+  const h = focusHistory();
+  const cur = focused()?.tab;
+  const at = h.lastIndexOf(cur);
+  const next = h[at < 0 ? h.length - 1 : at + dir];
+  if (next && next !== cur) run("tab.select", { id: next });
+}
+
 // Closing the last tab of a worktree space removes the worktree instead (the dialog checks first).
 // ask: keys (cmd-w) confirm first; the last tab already asks through tab.close or the worktree dialog.
 function closeTab(id, cx, ask = false) {
@@ -78,6 +117,7 @@ function closeTab(id, cx, ask = false) {
       command: { name: "tab.close", args: { id: tab } },
     } });
   }
+  rememberClosed(tab);
   if (!s || s.tabs.length > 1) return run("tab.close", { id: tab });
   cx.spawn(async () => {
     const linked = await isWorktree(s).catch(() => false);
@@ -168,7 +208,9 @@ export default class Tabs extends View {
     const t = theme() && tintTheme();
     const p = props();
     if (p?.rename) {
-      const seed = p.seed ?? "";
+      // Opened from a menu: the seed is worked out here, so every place renames the same way.
+      const lead = panes().find((x) => x.tab === p.rename && x.program?.agent) ?? panes().find((x) => x.tab === p.rename);
+      const seed = p.seed ?? sessionTitle(lead?.title);
       if (!this.input || this.inputFor !== p.rename) {
         this.inputFor = p.rename;
         this.input = InputState.new({ value: seed });
@@ -188,6 +230,7 @@ export default class Tabs extends View {
     // A settled tab is put away but still running: hidden here until it is shown again,
     // and always visible while active so settling the current tab cannot trap the person.
     const shown = (space?.tabs ?? []).filter(tab => !tab.settled || tab.active);
+    rememberFocus(space?.tabs?.find((x) => x.active)?.id);
     const stop = (_e, cx) => cx.stop_propagation();
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", stop).on_click(action).child(label);
@@ -257,6 +300,11 @@ export default class Tabs extends View {
       .on_scroll_wheel(e => { if (Math.abs(e.delta.y) >= 1) run(e.delta.y > 0 ? "tab.prev" : "tab.next"); })
       .when(Boolean(sidebar), el => el.child(button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(15), () => run("layout.toggle", { id: "sidebar" }))
         .tooltip(sidebar.hidden ? "Show sidebar" : "Hide sidebar")))
+      // Three ways back: reopen the last closed tab, then the tab shown before this one, then forward.
+      .child(h_flex().id("tab-step").flex_none().gap(1).items_center()
+        .child(button("tab-reopen", "↩", () => reopenLast()))
+        .child(button("tab-prev", "‹", () => stepFocus(-1)))
+        .child(button("tab-next", "›", () => stepFocus(1))))
       .child(h_flex().id("tab-scroll").flex_1().min_w(0).h_full().items_center().gap(3).overflow_x_scrollbar().children(shown.map(item)))
       .child(button("tab-new", "+", () => openOverlay({ mod: "my-new-menu", kind: "popup", width: 250, height: 543 })))
       .when(enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))

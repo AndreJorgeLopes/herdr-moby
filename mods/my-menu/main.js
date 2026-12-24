@@ -27,6 +27,24 @@ async function checkout(folder, on) {
   return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
 }
 
+// One shape for a session wherever it is right-clicked: the tab strip and a sidebar row
+// offer the same base, and each place adds only what it alone can do. Pin lives with the
+// rows, New tab with the strip, and both get the base in the same order.
+function sessionBase(tg) {
+  const tab = tg.tab ?? tg.id;
+  const address = tg.address ?? panes().find((p) => p.tab === tab)?.terminal;
+  return [
+    ["Rename", "zz.rename", { tab }],
+    ["Fork session", "zz.fork", { pane: tg.pane }],
+    // A submenu: moving is a choice of space, not a list that crowds the menu.
+    ["Move to space…", "zz.submenu", { title: "Move to space", items: spaces()
+      .filter((s) => s.id !== tg.space)
+      .map((s) => [s.name, "zz.move-space", { tab, space: tg.space, target: s.id }]) }],
+    [(address && unread().includes(address) ? "Mark as read" : "Mark as unread"), "zz.toggle-unread", { address, tab }],
+    ["Settle tab", "tab.settle", { id: tab }],
+  ];
+}
+
 function items(p, git) {
   p = p ?? {};
   const tg = p.target ?? {};
@@ -55,15 +73,7 @@ function items(p, git) {
     }
     case "tab":
       return [
-        ["Rename", "my-tabs.rename-tab:" + tg.id, {}],
-        // Settled: out of the tab strip and still running; it returns when its agent needs you.
-        ["Settle tab", "tab.settle", { id: tg.id }],
-        [(isUnread(tg.id) ? "Mark as read" : "Mark as unread"), "zz.toggle-unread", { tab: tg.id }],
-        // Beta: the same terminal opens in the next space and this one closes.
-        // One entry per space, so moving is a choice, not a guess at "next".
-        ...spaces()
-          .filter((s) => s.id !== tg.space)
-          .map((s) => [`Move to ${s.name} (beta)`, "zz.move-space", { tab: tg.id, space: tg.space, target: s.id }]),
+        ...sessionBase(tg),
         ["New tab", "tab.new", { space: tg.space }],
         // my-tabs checks it: the last tab of a worktree space removes the worktree instead.
         ["Close", `my-tabs.close-tab:${tg.id}`, {}],
@@ -71,14 +81,14 @@ function items(p, git) {
     case "agent":
       return [
         ["Open", "pane.focus", { pane: tg.pane }],
-        ["Fork session", "zz.fork", { pane: tg.pane }],
-        [(unread().includes(tg.address) ? "Mark as read" : "Mark as unread"), "zz.toggle-unread", { address: tg.address }],
+        ...sessionBase(tg),
         tg.pinned
           ? ["Unpin", "terminal.pin", { terminal: tg.address, pinned: false }]
           : ["Pin to the top", "terminal.pin", { terminal: tg.address, pinned: true }],
-        ["Settle tab", "tab.settle", { id: tg.tab }],
         ["Close tab", `my-tabs.close-tab:${tg.tab}`, {}],
       ];
+    case "sub":
+      return tg.items ?? [];
     case "space":
       return [
         ["Rename", "space.rename", { id: tg.id }],
@@ -159,7 +169,8 @@ const moveSpace = (tab, space, target, base = null, tries = 0) => {
 function menuIcon(it) {
   const command = it[1];
   if (command === "hibernate") return `mods/hibernate/${it[2].action === "wake" ? "sun" : "moon"}.svg`;
-  const name = closes(it) ? "x" : command === "tab.settle" || command === "zz.unsettle-all" ? "archive" : command === "zz.fork" ? "git-branch" : command === "zz.move-space" ? "arrow-right" : command === "zz.toggle-unread" ? "circle-check" : command === "terminal.pin" ? "pin" : command === "pane.focus" ? "terminal" : command.endsWith(".rename") || command.startsWith("my-tabs.rename-tab") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "move-folder" ? "folder" : command === "note" ? "file-text" : command === "app.help" ? "terminal" : command === "app.theme" || command === "project-settings" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
+  if (command === "zz.submenu") return "mods/workspace-chrome/arrow-right.svg";
+   const name = closes(it) ? "x" : command === "tab.settle" || command === "zz.unsettle-all" ? "archive" : command === "zz.fork" ? "git-branch" : command === "zz.move-space" ? "arrow-right" : command === "zz.toggle-unread" ? "circle-check" : command === "terminal.pin" ? "pin" : command === "pane.focus" ? "terminal" : command === "zz.rename" || command.endsWith(".rename") || command.startsWith("my-tabs.rename-tab") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "move-folder" ? "folder" : command === "note" ? "file-text" : command === "app.help" ? "terminal" : command === "app.theme" || command === "project-settings" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -205,6 +216,15 @@ export default class Menu extends View {
     }
     else if (it[1] === "note") openOverlay({ mod: "better-sidebar", kind: "dialog", width: 460, height: 290, props: { view: "note", space: it[2].space } });
     else if (it[1] === "zz.unsettle-all") for (const c of settledIn(it[2]?.space)) run("tab.unsettle", { id: c.id });
+    else if (it[1] === "zz.submenu") {
+      const rows = it[2]?.items ?? [];
+      openOverlay({ mod: "my-menu", kind: "popup", width: 240, height: 28 + rows.length * 31, props: { tab: "sub", target: { items: rows, title: it[2]?.title } } });
+    }
+    // Rename runs here, not as a parameterised command: that is what used to error.
+    else if (it[1] === "zz.rename") {
+      const id = it[2]?.tab;
+      if (id) openOverlay({ mod: "my-tabs", kind: "popup", width: 340, height: 64, props: { rename: id } });
+    }
     else if (it[1] === "zz.fork") fork(it[2]?.pane);
     else if (it[1] === "zz.move-space") moveSpace(it[2]?.tab, it[2]?.space, it[2]?.target);
     else if (it[1] === "zz.toggle-unread") {
