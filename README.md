@@ -23,6 +23,7 @@ source of truth and `install.sh` copies the files in.
 | Unread | A red dot marks a row or tab you marked unread until you open it. The app has no read flag; the list lives in `shared("bs.unread")`. |
 | Drag | Tab and space reorder work; the grabbing cursor appears only while a drag is in flight. |
 | Quotas | `better-changes` is now installed and `better-config` opens from `cmd-alt-,`. |
+| Sidebar | Open **Automations**, **Issues**, **Forge**, or **Mod settings** above the Spaces list. |
 | Filter | An input above the agent rows filters by session title, space, program or address. |
 | Styles | Three visual directions, one per layout: `orca-a` dense ledger, `orca-b` soft plates, `orca-c` color rail. A layout sets `props: { style: "A" }` on its `better-sidebar` and `my-tabs` nodes; without it, `shared("ui.style")` decides. |
 | Session label | The omp hook `~/.omp/agent/hooks/pre/herdr-session-label.js` writes `herdr.session=<id>` on the terminal, so Fork resumes that exact session. |
@@ -40,8 +41,33 @@ herdr-app do layout.switch '{"name":"orca-a"}'
 herdr-app do layout.switch '{"name":"orca-b"}'
 herdr-app do layout.switch '{"name":"orca-c"}'
 ```
-| Automations | The `automations` panel ships with the fork, and `install.sh` installs the `herdr-automations` CLI it shells out to (pinned version, checksum verified). The panel used to open with "cannot find ... herdr-automations". |
-| Panel keys | `cmd-shift-e` opens Automations, `cmd-shift-i` opens Issues, both layout-scoped to orca. |
+
+## Issues and Forge
+
+- **Issues** opens a project chooser in Orca. **Terminal project** shows the GitHub or GitLab
+  project from the focused terminal's Git `origin`. If the pane shows a replacement terminal,
+  the chooser uses the replacement. If no terminal has focus, it uses a terminal in the shown
+  tab. If Git cannot identify a supported project, use **Other project**.
+- **Other project** lets you select GitHub or GitLab and enter a project URL or a project path
+  such as `owner/repo` or `group/subgroup/project`. A path alone uses `github.com` or
+  `gitlab.com`. Those are the only hosts that work without configuration. For a trusted
+  self-hosted server, add its exact lowercase host and provider to `forges` in
+  `~/.config/herdr-app/forge.json`, for example `{"forges":{"git.example.com":"gitlab"}}`.
+  Then enter the full project URL. Custom web ports and path segments that start with a
+  period, such as `owner/.github`, are not supported by the pinned Issues backend.
+- Both choices open the same Forge Issues dialog. They do not move the terminal or change
+  layouts. Opening the dialog does not edit issues, create a worktree, or start triage.
+  Close it with **×** or **Esc**. If a search or menu is active, use **×** to close the
+  dialog directly. To change projects, open the chooser again and select a project. The new
+  dialog replaces the previous one.
+- **Open GitHub PRs & Projects** opens the separately installed `issues` mod. Its Projects,
+  pull requests, and worktree tools are separate from Forge Issues. Existing GitHub badges
+  still open their original viewer. On a clean install without `issues`, the chooser tells
+  you which mod is missing.
+- **Forge** switches the full Herdr window to the Forge layout. It opens the last Forge project
+  or, on first use, uses the focused terminal's project. Use **Other project** in the Forge bar
+  to select a project and **Back** to return to Orca. Full Forge uses the same `forge.json`
+  host list for self-hosted servers. Forge uses the sidebar button, not an Orca shortcut.
 
 ## Install
 
@@ -50,9 +76,23 @@ herdr-app do layout.switch '{"name":"orca-c"}'
 herdr-app do layout.switch '{"name":"orca"}'
 ```
 
-`install.sh` copies `mods/*` and `layouts/orca.json`, merges only the `layout:orca` keys
-into `keys.json` (an upstream `global` block would take `cmd-n`), and runs
-`herdr-app check` on every mod.
+`install.sh` copies `mods/*`, installs missing Orca layouts, and runs `herdr-app check` on the
+mods. It adds the panel keys to `layout:orca`, `layout:orca-a`, `layout:orca-b`, and
+`layout:orca-c`, and to local clones that keep both `sidebar-nav` and `my-tabs`. It does not
+change global or terminal keys.
+
+To install or update only the Issues chooser, sidebar navigation, and pinned Forge mods, run
+`./install.sh --panels-only`. This also installs missing Orca layouts and adds the same keys.
+It does not install, update, or check Automations, or overwrite other installed mods. Use the
+full install on a clean app if you also need Automations.
+
+The installer includes the Forge mods from
+[`greenflagged/herdr-forge` at `79537a4`](https://github.com/greenflagged/herdr-forge/tree/79537a428014206499489eb4dda5bba5c1c46883).
+Project detection needs `git`. Forge needs Python 3 and a signed-in provider CLI on the same
+Herdr machine: `gh auth login` for GitHub or `glab auth login` for GitLab. The Issues chooser
+uses the terminal's machine for both detected and manually entered projects. If the tab has
+no terminal, it uses the computer that runs the Herdr app. **Mod settings** uses the
+separately installed `better-config` mod.
 
 It also installs the `herdr-automations` CLI, which the Automations panel needs: every
 action in that panel runs `herdr-automations --json`, and without the binary the panel
@@ -61,8 +101,8 @@ against the release's `checksums.txt`. Override with `HERDR_AUTOMATIONS_VERSION`
 refresh with `HERDR_AUTOMATIONS_UPDATE=1`, or choose another directory with
 `HERDR_AUTOMATIONS_BIN_DIR` (default `~/.local/bin`).
 
-Schedules fire only while a scheduler runs. Either press **Start** in the panel, or run
-`herdr-automations service install` once to install the launchd/systemd unit.
+The installer does not start, stop, or change the scheduler. Schedules fire only while a
+scheduler runs.
 
 Editing live and then saving back:
 
@@ -77,7 +117,9 @@ Warning: `install.sh` overwrites live mods. Run `export.sh` first if you edited 
 
 | Key | Action |
 |---|---|
-| `cmd-shift-s` | settle the shown tab (out of the strip, still running) |
+| `cmd-shift-e` | Open Automations in the four Orca layouts and their supported clones. |
+| `cmd-shift-i` | Open the Issues chooser in those same layouts. |
+| `cmd-shift-s` | Settle the shown tab. The tab leaves the strip and continues to run. |
 | right-click a tab | rename, settle, mark read/unread, move space, new, close |
 | right-click an agent row | open, fork, mark read/unread, pin, settle, close |
 

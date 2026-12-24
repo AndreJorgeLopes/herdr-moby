@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "title": "Orca Issues",
+  "overlay": { "kind": "dialog", "width": 540, "height": 302 },
+  "palette": [{ "title": "Orca Issues", "command": "mod.open", "args": { "name": "moby-issues" }, "words": "github gitlab" }]
+}

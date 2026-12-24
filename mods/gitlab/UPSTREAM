@@ -1,6 +1,0 @@
-Vendored from rem-aster/herdr-gitlab, commit 4bfdcba (MIT, see LICENSE-upstream-MIT).
-Only the mod is copied. Its install.py also patches the tab bar of the shipped
-layouts; our orca layout owns the panel stack instead, so the mod is opened with
-mod.open:gitlab (cmd-shift-g) and never patched in.
-Every call it makes: glab, read-only git, and opening a URL. The only write is
-git push -u from an explicit menu action.

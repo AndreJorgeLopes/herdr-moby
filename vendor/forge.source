@@ -1,0 +1,2 @@
+https://github.com/greenflagged/herdr-forge
+Local patch: forge-window validates discovered and remembered hosts and pins panel routing. The window, requests, and velocity remote readers accept exact public hosts or explicit local forge.json providers and normalize ssh.github.com. Velocity uses the pinned dashboard project instead of trusting a reread of its origin.

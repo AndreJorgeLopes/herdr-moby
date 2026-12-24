@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# Copy the Herdr app's live mods back into this repo (the reverse of install.sh).
+# Copy local mods and Orca layouts back into this repo. Keep vendored mods pinned.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 home="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 
-for dir in better-sidebar my-tabs my-menu tabs-settled; do
+for dir in better-sidebar my-tabs my-menu tabs-settled moby-issues; do
+  [ -d "$home/mods/$dir" ] || continue
   mkdir -p "$here/mods/$dir"
   rsync -a --delete \
     --exclude gpui-kit.d.ts --exclude jsconfig.json \
     "$home/mods/$dir/" "$here/mods/$dir/"
 done
 
-cp "$home/layouts/orca.json" "$here/layouts/orca.json"
+for name in orca orca-a orca-b orca-c; do
+  source="$home/layouts/$name.json"
+  if [ -f "$source" ]; then
+    cp "$source" "$here/layouts/$name.json"
+  fi
+done
 git -C "$here" status --short
