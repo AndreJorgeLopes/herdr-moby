@@ -1,96 +1,75 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const { herdrRows, customRows, searchShortcuts, focusContexts } = await import('./model.js');
+const { herdrRows, unboundRows, customOmpRows, herdrTakes, searchShortcuts } = await import('./model.js');
 const { decodeSend } = await import('./chords.js');
 const { ompRows } = await import('./omp.js');
+
+const catalog = new Map([
+  ['agent.next', { about: 'Show the next agent.', args: [] }],
+  ['space.new', { about: 'Make a space: its name, the folder, optionally an agent; the machine for keys and clicks.', args: [{ name: 'name' }] }],
+  ['space.move', { about: 'Move a space.', args: [{ name: 'id', required: true }] }],
+  ['terminal.copy', { about: 'Copy the selection.', args: [] }],
+  ['window.maximize', { about: 'Maximize the window.', args: [] }],
+]);
 const bindings = [
   { section: 'global', keys: 'cmd-]', action: 'agent.next' },
+  { section: 'global', keys: 'cmd-n', action: 'space.new' },
+  { section: 'global', keys: 'cmd-c', action: 'window.maximize' },
+  { section: 'terminal', keys: 'cmd-c', action: 'terminal.copy' },
   { section: 'layout:orca', keys: 'cmd-]', action: 'better-sidebar.next-agent' },
-  { section: 'layout:orca-b', keys: 'cmd-]', action: 'tab.next' },
-  { section: 'terminal', keys: 'cmd-]', action: 'terminal' },
-  { section: 'mod:editor', keys: 'cmd-]', action: 'editor.next' },
-  { section: 'future', keys: 'cmd-]', action: 'future.next' },
-  { section: 'global', keys: 'cmd-k', action: '{"command":"layout.resize","args":{"id":"sidebar","px":200}}' },
+  { section: 'layout:orca-moby', keys: 'cmd-]', action: 'better-sidebar.next-agent' },
+  { section: 'layout:main', keys: 'cmd-]', action: 'tab.next' },
+  { section: 'layout:orca', keys: 'cmd-e', action: 'terminal' },
+  { section: 'layout:orca-moby', keys: 'cmd-e', action: 'terminal' },
 ];
-const commands = [
-  { name: 'agent.next', about: 'Show the next agent.' },
-  { name: 'layout.resize', about: 'Change the size of a layout block.' },
-];
-const rowsIn = (focus) => herdrRows(bindings, commands, 'orca', focus);
-const states = (focus) => Object.fromEntries(rowsIn(focus).filter((r) => r.key === 'cmd-]').map((r) => [r.scope, r.status]));
+const options = { variants: ['orca', 'orca-moby'],
+  disabled: [{ key: 'cmd-e', action: 'mod.open:automations', sections: ['layout:orca', 'layout:orca-moby'] }] };
+const rows = () => herdrRows(bindings, catalog, 'orca-moby', options);
+const find = (list, action) => list.find((row) => row.raw === action);
 
-test('reports configured winners for layout and terminal without folding away losing keys', () => {
-  assert.deepEqual(states('app'), {
-    global: 'Shadowed', 'layout:orca': 'Effective', 'layout:orca-b': 'Inactive layout',
-    terminal: 'Terminal focus', 'mod:editor': 'Mod focus', future: 'Unknown scope',
-  });
-  assert.deepEqual(states('terminal'), {
-    global: 'Shadowed', 'layout:orca': 'Shadowed', 'layout:orca-b': 'Inactive layout',
-    terminal: 'Effective', 'mod:editor': 'Mod focus', future: 'Unknown scope',
-  });
-  assert.equal(rowsIn('terminal').find((r) => r.scope === 'global').blockedBy, 'terminal');
+test('one row per keybind, saying where it works in the shown layout', () => {
+  const list = rows();
+  assert.equal(list.filter((row) => row.raw === 'better-sidebar.next-agent').length, 1);
+  const states = Object.fromEntries(list.map((row) => [row.raw, [row.works, row.layouts]]));
+  assert.deepEqual(states['better-sidebar.next-agent'], ['App and terminal', 'Orca layouts']);
+  assert.deepEqual(states['tab.next'], ['Not in your layout', 'main']);
+  assert.deepEqual(states['agent.next'], ['Not in your layout', 'Every layout']);
+  assert.deepEqual(states['window.maximize'], ['App only', 'Every layout']);
+  assert.deepEqual(states['terminal.copy'], ['Terminal only', '']);
+  assert.match(find(list, 'agent.next').note, /Next agent \(sidebar order\)/);
 });
 
-test('evaluates named mod focus without applying terminal or other mod bindings', () => {
-  assert.deepEqual(focusContexts(bindings), ['app', 'terminal', 'mod:editor']);
-  assert.deepEqual(states('mod:editor'), {
-    global: 'Shadowed', 'layout:orca': 'Shadowed', 'layout:orca-b': 'Inactive layout',
-    terminal: 'Terminal focus', 'mod:editor': 'Effective', future: 'Unknown scope',
-  });
-});
-
-test('does not guess a layout when the host does not report one', () => {
-  const rows = herdrRows(bindings, commands, null, 'app');
-  assert.equal(rows.find((r) => r.scope === 'layout:orca').status, 'Layout unknown');
-  assert.equal(rows.find((r) => r.scope === 'global' && r.key === 'cmd-]').status, 'Context unknown');
-  assert.equal(rows.find((r) => r.scope === 'global' && r.key === 'cmd-k').status, 'Effective');
-});
-
-test('describes built-ins from the command catalog and keeps typed arguments', () => {
-  const row = rowsIn('app').find((r) => r.key === 'cmd-k');
-  assert.equal(row.action, 'layout.resize {"id":"sidebar","px":200}');
-  assert.equal(row.description, 'Change the size of a layout block.');
-  assert.equal(rowsIn('app').find((r) => r.scope === 'global' && r.key === 'cmd-]').description, 'Show the next agent.');
-});
-
-test('finds next agent by session synonym or transposed letters and ranks the winner first', () => {
-  const rows = rowsIn('app');
-  for (const query of ['next session', 'next', 'nxt agnet', 'nex sessoin']) {
-    assert.equal(searchShortcuts(rows, query)[0]?.action, 'better-sidebar.next-agent', query);
-  }
-  assert.equal(searchShortcuts(rows, 'resize sidebar')[0]?.action, 'layout.resize {"id":"sidebar","px":200}');
-  assert.equal(searchShortcuts(rows, 'cmd+]')[0]?.key, 'cmd-]');
-  assert.deepEqual(searchShortcuts(rows, 'billing report'), []);
+test('a turned-off keybind keeps its action', () => {
+  const off = find(rows(), 'mod.open:automations');
+  assert.deepEqual([off.off, off.works, off.title], [true, 'Off', 'Open Automations']);
 });
 
 const registry = {
-  modCommands: [{ command: 'better-sidebar.new-group', mod: 'better-sidebar', layouts: ['orca'] },
-    { command: 'better-sidebar.next-agent', mod: 'better-sidebar', layouts: ['orca'] }],
+  modCommands: [{ command: 'my-tabs.run-omp-fork' }, { command: 'better-sidebar.new-group' }],
   palette: [{ title: 'Shortcuts', command: 'mod.open:moby-shortcuts', words: 'keys' }],
-  scripts: [{ name: 'omp-fork', path: '~/.local/bin/omp-fork', menus: ['my-menu'] }],
+  commands: [{ id: 'omp-fork', title: 'Fork this OMP session into a new tab', description: "Not OMP's built-in session fork.", apps: ['herdr', 'omp'], ompKey: null }],
 };
 
-test('search for fork finds the fork commands and not "Make a space … for keys"', () => {
-  const spaceNew = { name: 'space.new', args: [{ name: 'name' }],
-    about: 'Make a space: its name (default: none), the folder, optionally an agent; the machine for keys and clicks, work and form.' };
-  const herdr = herdrRows([{ section: 'global', keys: 'cmd-n', action: 'space.new' }], [spaceNew], 'orca', 'app');
-  const rows = [...herdr, ...customRows(registry, [], 'orca'), ...ompRows(null)];
-  const found = searchShortcuts(rows, 'fork').map((row) => [row.source, row.action]);
-  assert.deepEqual(found.slice(0, 2), [['Herdr', 'omp-fork'], ['OMP', 'app.session.fork']]);
-  assert.equal(found.some(([, action]) => action === 'space.new'), false);
-  const builtIn = searchShortcuts(rows, 'fork').find((row) => row.action === 'app.session.fork');
-  assert.equal(builtIn.key, 'Unbound');
-  assert.match(builtIn.description, /not the custom omp-fork/);
+test('everything without a keybind can get one', () => {
+  // Bound commands and commands that need an argument are not offered.
+  assert.deepEqual(unboundRows(registry, rows(), catalog).map((row) => row.raw),
+    ['better-sidebar.new-group', 'mod.open:moby-shortcuts', 'my-tabs.run-omp-fork']);
 });
 
-test('lists only unbound custom commands, labelled from their registrations', () => {
-  const rows = customRows(registry, [{ section: 'layout:orca', keys: 'cmd-]', action: 'better-sidebar.next-agent' }], 'main');
-  assert.deepEqual(rows.map((row) => [row.action, row.key, row.status]), [
-    ['better-sidebar.new-group', 'Unbound', 'Unbound, mod not in this layout'],
-    ['mod.open:moby-shortcuts', 'Unbound', 'Unbound'],
-    ['omp-fork', 'Unbound', 'No key binding'],
-  ]);
+test('search for fork finds the fork commands and not "Make a space … for keys"', () => {
+  const all = [...rows(), ...unboundRows(registry, rows(), catalog), ...customOmpRows(registry), ...ompRows(null)];
+  const found = searchShortcuts(all, 'fork').map((row) => row.action);
+  for (const action of ['my-tabs.run-omp-fork', '/omp-fork', 'app.session.fork']) assert.ok(found.includes(action), action);
+  assert.equal(found.includes('space.new'), false);
+  // A typo still finds it, and the keybind of the shown layout ranks first.
+  assert.equal(searchShortcuts(rows(), 'nxt agnet')[0].raw, 'better-sidebar.next-agent');
+});
+
+test('knows when Herdr takes a chord before OMP', () => {
+  assert.equal(herdrTakes('Super+]', rows()).raw, 'better-sidebar.next-agent');
+  assert.equal(herdrTakes('Super+E', rows()), null, 'a turned-off keybind reaches the terminal');
+  assert.equal(herdrTakes('Alt+P', rows()), null);
 });
 
 test('decodes sends and keeps an honest label for unknown sequences', () => {
@@ -101,12 +80,10 @@ test('decodes sends and keeps an honest label for unknown sequences', () => {
   assert.equal(decoded('\u001b[13;2u'), '⇧↩');
   assert.equal(decoded('\u001b[200~'), 'Esc [200~');
   assert.equal(decoded('git status'), null);
-  assert.match(decodeSend('\u0015').meaning, /^Usually/);
 
-  const rows = herdrRows([{ section: 'terminal', keys: 'alt-backspace', action: 'send:\u0017' }], [], 'orca', 'terminal');
-  assert.equal(rows[0].title, 'Send ⌃W');
-  assert.equal(rows[0].action, 'send:\\u0017');
+  const send = herdrRows([{ section: 'terminal', keys: 'alt-backspace', action: 'send:\u0017' }], catalog, 'orca');
+  assert.equal(send[0].title, 'Send ⌃W to the terminal');
   for (const query of ['ctrl w', '⌃W', 'delete previous word', 'alt backspace', '⌥⌫']) {
-    assert.equal(searchShortcuts(rows, query).length, 1, query);
+    assert.equal(searchShortcuts(send, query).length, 1, query);
   }
 });

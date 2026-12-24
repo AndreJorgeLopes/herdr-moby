@@ -36,8 +36,7 @@ source of truth and `install.sh` copies the files in.
 | `orca-b` | 30 px, radius 10, glyph in a tinted tile | pill, accent border on the active tab |
 | `orca-c` | 26 px, radius 4, the focused row is tinted | compact, tinted background |
 
-Three variants use the `orca-b` style with different pane frames: `orca-b1` (card),
-`orca-b2` (glass), and `orca-b3` (rule).
+`orca-moby` uses the `orca-b` style with its own pane frame.
 
 ```sh
 herdr-app do layout.switch '{"name":"orca-a"}'
@@ -76,41 +75,43 @@ herdr-app do layout.switch '{"name":"orca-c"}'
 
 Open **Shortcuts** in the Orca sidebar or the Herdr command palette. The installer adds no
 key for this panel, so it does not take a key from an existing action or terminal program.
-The panel never runs an action from the list. It changes a binding only after you preview the
-change and select **Save**.
+The panel never runs an action from the list.
 
-**All shortcuts** is one list for Herdr and OMP. Each row has a source label. Search by key
-(`cmd-]`, `⌘]`, `ctrl w`), action, or words. Exact and prefix matches come first. Typo matching
-runs only when they find nothing. A `send:` binding shows the key it types (`Send ⌃W`). The
-text says "Usually" where the terminal program decides the meaning.
+**All shortcuts** is one list for Herdr, OMP and your own commands. Search by key (`cmd-]`,
+`⌘]`, `ctrl w`), name, or words. **Works in** says where the keybind works in your layout:
 
-- **Herdr rows** come from the app. Select **Focus** to compare app, terminal, and mod scopes
-  in the current layout. **Effective** is the configured winner. It does not account for keys
-  handled inside mods or by the system.
-- **Custom commands** with no key are marked **Unbound**: mod command handlers, command palette
-  entries, and `omp-fork`. They come from the mod files, not from a fixed list.
-- **OMP rows** are the OMP 19.8.14 defaults plus the local `keybindings.yml` remaps of the
-  selected profile. They are not read from a running session. `app.session.fork` is OMP's own
-  fork, not `omp-fork`.
+| Works in | Meaning |
+|---|---|
+| App and terminal | Everywhere in Herdr. |
+| Terminal only | Only while you type in a terminal. |
+| App only | Not while you type in a terminal (the terminal has its own binding). |
+| Terminal (OMP) | Inside an OMP session. |
+| Herdr takes this key | An OMP keybind that Herdr uses first, so OMP never gets it. |
 
-**OMP extensions** lists the keys and commands that the selected profile's extension and hook
-files register, with reserved and conflicting keys marked. Plugin and `--extension` files are
-not read. Change an extension key in its source file.
+**OMP extensions** lists the keys and commands that the default profile's extension and hook
+files register. Change an extension key in its source file.
 
-### Change a binding
+### Change a keybind
 
-Use **Add binding**, or **Edit**, **Delete**, or **Bind** on a row. **Preview change** shows the
-exact file lines, other holders of the chord, and what applies after a removal. **Save** is
-refused when the file changed since the preview. Each save keeps a `.bak-<time>` copy.
+**Add keybind** or **Edit** asks only for the keybind: press **Record** and then the keys, or
+type them. **Save** shows what the change replaces, **Confirm** writes it. **Disable**,
+**Enable** and **Delete** are on the row and also ask for confirmation. Each `keys.json` save
+keeps a `.bak-<time>` copy.
 
-- **Herdr** writes `keys.json`. Scopes: one layout, all Orca layouts (the shipped ones and
-  local layouts that use `sidebar-nav` and `my-tabs`), global, terminal, or a mod. An all-Orca
-  change leaves a layout alone when it has its own binding there. Herdr applies the file at once.
-  Herdr does not restore a shipped default that you delete. `install.sh` adds the default panel
-  keys back to Orca layouts.
-- **OMP** writes one action in the profile's `keybindings.yml` and keeps comments and other
-  lines. A profile with a `PROFILE-FROZEN.md` file is never written. Named profiles inherit the
-  default profile. A running OMP session keeps its old keys until you restart it.
+- **Herdr** writes `keys.json`, in all Orca layouts (the shipped ones and local layouts that use
+  `sidebar-nav` and `my-tabs`). A layout with its own binding on that key keeps it.
+- **OMP** writes one action in the default profile's `keybindings.yml` and keeps comments and
+  other lines. No other profile is written. Restart running OMP sessions to use a change.
+
+### Your own commands
+
+**New command** adds a terminal command (new tab, split, background, or typed into the
+terminal) or a text to type, with an optional keybind. Commands are files in
+`~/.config/shortcuts/commands/`, one per command. `~/.config/shortcuts/AGENTS.md` gives the
+format, so another agent session can add one that shows in this panel. The installer adds
+`omp-fork` there, the Herdr runner is in `my-tabs`, and `omp-extension/` registers the
+commands marked for OMP as `/<name>`. Keybinds of your own commands need the full install,
+because `--panels-only` does not replace `my-tabs`.
 
 ## Install
 
@@ -120,7 +121,7 @@ herdr-app do layout.switch '{"name":"orca"}'
 ```
 
 `install.sh` copies `mods/*`, installs all missing Orca layouts, and runs `herdr-app check` on
-the mods. It adds missing default keys to the seven shipped Orca layouts and to local clones
+the mods. It adds missing default keys to the five shipped Orca layouts and to local clones
 that use both the `sidebar-nav` and `my-tabs` mods. It keeps explicit layout bindings and does
 not add a layout key that would override a custom global binding. It can replace an empty panel
 key or the old `cmd-shift-i` binding to `mod.open:issues` with the current default if no global
@@ -150,7 +151,7 @@ refresh with `HERDR_AUTOMATIONS_UPDATE=1`, or choose another directory with
 The installer does not start, stop, or change the scheduler. Schedules fire only while a
 scheduler runs.
 
-To save changes from the app home to this repo, run `export.sh`. It copies all seven shipped
+To save changes from the app home to this repo, run `export.sh`. It copies all five shipped
 Orca layouts, but not personal clones or pinned Forge mods:
 
 ```sh

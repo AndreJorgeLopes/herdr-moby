@@ -1,26 +1,24 @@
-// Changes one action in a profile's keybindings file.
-// Argument: JSON { profile, action, chords: string[] | null, base?: string | null, apply?: boolean }.
+// Changes one action in the default profile's keybindings file.
+// Argument: JSON { action, chords: string[] | null, base?: string | null, apply?: boolean }.
 // Without apply it prints the change. With apply, `base` must still match the file.
 import { YAML } from 'bun';
 import { chmodSync, constants, copyFileSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
-import { agentDir, isFrozen, layerFile, validName } from './omp-paths.mjs';
+import { agentDir, keybindingsFile } from './omp-paths.mjs';
 import { legacy } from './omp.js';
 
 const fail = (error) => { console.log(JSON.stringify({ error })); process.exit(0); };
 const digest = (text) => text === null ? null : createHash('sha256').update(text).digest('hex');
 
-const { profile, action, chords, base = null, apply = false } = JSON.parse(process.argv[2]);
-if (!validName(profile)) fail('The profile name is invalid.');
-if (isFrozen(profile)) fail(`The ${profile} profile is frozen. Change the default profile instead.`);
+const { action, chords, base = null, apply = false } = JSON.parse(process.argv[2]);
 if (!/^[a-z][\w.]*$/i.test(action)) fail('The action name is invalid.');
-if (chords !== null && !(Array.isArray(chords) && chords.every((chord) => typeof chord === 'string' && chord))) fail('The chords are invalid.');
+if (chords !== null && !(Array.isArray(chords) && chords.every((chord) => typeof chord === 'string' && chord))) fail('The keybinds are invalid.');
 
-const found = layerFile(agentDir(profile));
+const found = keybindingsFile();
 if (found?.error) fail(`Could not read ${found.path}.`);
 if (found?.extension === 'json') fail(`${found.path} is the old format. Start OMP once so it makes keybindings.yml, then retry.`);
-const shown = found?.path ?? `${agentDir(profile)}/keybindings.yml`;
+const shown = found?.path ?? `${agentDir}/keybindings.yml`;
 // A linked file (dotfiles) keeps its link: write the target.
 const path = found ? realpathSync(found.path) : shown;
 const before = found ? readFileSync(path, 'utf8') : null;

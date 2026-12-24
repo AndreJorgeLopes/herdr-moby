@@ -1,21 +1,12 @@
 import { JSONC, YAML } from 'bun';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { agentDir, inheritedDir, isFrozen, layerFile, listProfiles, requestedProfile, validName } from './omp-paths.mjs';
+import { agentDir, keybindingsFile } from './omp-paths.mjs';
 
 const warnings = [];
-const requested = requestedProfile(process.argv[2]);
-const profile = validName(requested) ? requested : 'default';
-if (profile !== requested) warnings.push('The OMP profile name is invalid. The reference shows the default profile.');
-let profiles = [];
-try {
-  profiles = listProfiles();
-} catch (error) {
-  if (error.code !== 'ENOENT') warnings.push('Could not list local OMP profiles.');
-}
 
-function readLayer(dir) {
-  const file = layerFile(dir);
+function readKeybindings() {
+  const file = keybindingsFile();
   if (!file) return null;
   const { path, extension, stat, error } = file;
   if (error) {
@@ -83,10 +74,8 @@ function extensions(dir) {
   return found;
 }
 
-const inherited = profile === 'default' ? null : readLayer(inheritedDir);
-const own = readLayer(agentDir(profile));
+const own = readKeybindings();
 console.log(JSON.stringify({
-  profile, profiles: [...new Set(['default', ...profiles, profile])], inherited, own,
-  ownPath: own?.path ?? join(agentDir(profile), 'keybindings.yml'), frozen: isFrozen(profile),
-  extensions: extensions(agentDir(profile)), warnings, platform: process.platform,
+  own, ownPath: own?.path ?? join(agentDir, 'keybindings.yml'),
+  extensions: extensions(agentDir), warnings, platform: process.platform,
 }));

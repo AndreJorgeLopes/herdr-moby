@@ -19,7 +19,7 @@ case "$#:${1-}" in
 esac
 
 [ -d "$mods" ] || { echo "no Herdr app home at $home" >&2; exit 1; }
-orca_layouts=(orca orca-a orca-b orca-b1 orca-b2 orca-b3 orca-c)
+orca_layouts=(orca orca-a orca-b orca-c orca-moby)
 
 sha256() {
   if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{print $1}'
@@ -125,6 +125,13 @@ copy_mod() {
     "$@" "$dir" "$mods/$name/"
 }
 
+# The Shortcuts readers share the command plan of my-tabs. A panels-only install adds
+# that one file and leaves the rest of the installed my-tabs alone.
+if [ "$#" -ne 0 ]; then
+  mkdir -p "$mods/my-tabs"
+  cp "$here/mods/my-tabs/commands.js" "$mods/my-tabs/"
+fi
+
 for dir in "${mod_dirs[@]}"; do
   name="$(basename "$dir")"
   case "$name" in
@@ -149,7 +156,26 @@ for name in "${orca_layouts[@]}"; do
   fi
 done
 
+# Custom commands live beside the app home. The rules file is ours; the command
+# files are the person's, so an existing one is never replaced.
+install_shortcuts() {
+  local registry="${home%/*}/shortcuts" file target extension
+  mkdir -p "$registry/commands"
+  cp "$here/shortcuts/AGENTS.md" "$registry/AGENTS.md"
+  [ -e "$registry/CLAUDE.md" ] || ln -s AGENTS.md "$registry/CLAUDE.md"
+  for file in "$here"/shortcuts/commands/*.json; do
+    target="$registry/commands/${file##*/}"
+    [ -e "$target" ] || cp "$file" "$target"
+  done
+  extension="$HOME/${PI_CONFIG_DIR:-.omp}/agent/extensions/shortcuts-commands"
+  if [ -d "${extension%/extensions/*}" ]; then
+    mkdir -p "$extension"
+    cp "$here/omp-extension/shortcuts-commands/index.ts" "$here/mods/my-tabs/commands.js" "$extension/"
+  fi
+}
+
 install_keys
+install_shortcuts
 if [ "$#" -eq 0 ]; then
   ensure_automations_cli
 fi

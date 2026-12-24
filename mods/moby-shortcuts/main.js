@@ -1,18 +1,25 @@
 import { View, div } from 'gpui-kit';
 import { h_flex, v_flex, Input, InputState } from 'gpui-base';
-import { appHome, checking, closeOverlay, commands, exec, focused, keys, panes, props, readTextFile, shared, theme, writeTextFile } from 'herdr';
-import { formatChord, parseChord } from './chords.js';
-import { bindingsOf, escapeSend, groupChanges, ompChords, planHerdr, planOmp, unescapeSend } from './edit.js';
-import { customRows, describe, focusContexts, herdrRows, searchShortcuts } from './model.js';
+import { appHome, checking, closeOverlay, commands, exec, keys, props, readTextFile, shared, theme, writeTextFile } from 'herdr';
+import { chordId, formatChord, parseChord } from './chords.js';
+import { bindingsOf, ompChords, planHerdr, planOmp } from './edit.js';
+import { customOmpRows, herdrRows, herdrTakes, lockedChord, runPrefix, searchShortcuts, unboundRows } from './model.js';
 import { extensionRows, ompRows } from './omp.js';
 import { referenceVersion } from './omp-reference.js';
 
-const terminal = 'terminal';
 // Each row has its own buttons, so it cannot sit in a virtual list. Page it instead:
 // all rows at once exceed the app's script time budget.
 const pageSize = 40;
-const focusLabel = (value) => value === 'app' ? 'App' : value === terminal ? 'Terminal' : `Mod: ${value.slice(4)}`;
+const recorder = 'MobyRecorder';
 const here = () => `${appHome()}/mods/moby-shortcuts`;
+const registryFolder = () => appHome().replace(/[^/]+$/, 'shortcuts');
+const rowId = (row) => [row.source, row.raw ?? row.action, row.key, row.kind].join('|');
+const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48).replace(/-+$/, '');
+const json = (value) => `${JSON.stringify(value, null, 2)}\n`;
+const stamp = () => new Date().toISOString().replace(/[-:.Z]/g, '').replace('T', '-');
+
+const legend = 'App and terminal: everywhere in Herdr. Terminal only: while you type in a terminal. '
+  + 'App only: not while you type in a terminal. Terminal (OMP): inside an OMP session.';
 
 function button(t, id, title, fn, { active = false, role = 'button', small = false } = {}) {
   return h_flex().id(id).h(small ? 22 : 28).px(small ? 6 : 8).items_center().flex_none().rounded(4)
@@ -45,42 +52,35 @@ async function helper(script, args) {
 export default class Shortcuts extends View {
   init(_props, cx) {
     const options = props() ?? {};
-    this.search = InputState.new({ placeholder: 'Search Herdr and OMP by key, action, or words' });
-    this.chordInput = InputState.new({ placeholder: 'cmd-shift-k or ⌘⇧K' });
-    this.actionInput = InputState.new({ placeholder: 'Action' });
+    this.search = InputState.new({ placeholder: 'Search by name, keys or words' });
+    this.keyInput = InputState.new({ placeholder: 'Press Record, or type cmd-shift-k' });
+    this.nameInput = InputState.new({ placeholder: 'Name, for example Git status' });
+    this.commandInput = InputState.new({ placeholder: 'Command, for example git status' });
     this.search.on('change', (_event, cx) => { this.limit = pageSize; cx?.notify(); });
-    this.limit = pageSize;
-    for (const input of [this.chordInput, this.actionInput]) {
+    for (const input of [this.keyInput, this.nameInput, this.commandInput]) {
       input.on('change', (_event, cx) => {
         if (this.editor) { this.editor.plan = null; this.editor.status = null; }
         cx?.notify();
       });
     }
     if (typeof options.query === 'string') this.search.set_value(options.query);
+    this.recorderFocus = cx.focus_handle();
+    this.recording = false;
+    this.recordKeys = [];
+    this.limit = pageSize;
     this.section = options.section === 'extensions' ? 'extensions' : 'keys';
     this.bindings = keys();
-    this.catalog = commands();
-    this.commandMap = new Map(this.catalog.map((command) => [command.name, command]));
-    this.contexts = focusContexts(this.bindings);
-    this.focus = 'app';
-    const current = focused();
-    if (current?.terminal) this.focus = terminal;
-    else if (current?.pane) {
-      const mod = panes().find((pane) => pane.pane === current.pane)?.mod;
-      if (mod) {
-        this.focus = `mod:${mod}`;
-        if (!this.contexts.includes(this.focus)) this.contexts.push(this.focus);
-      }
-    }
+    this.commandMap = new Map(commands().map((command) => [command.name, command]));
     this.version = 0;
     this.omp = null;
     this.registry = null;
     this.errors = {};
     this.editor = null;
-    this.draft = options.draft && typeof options.draft === 'object' ? { ...options.draft, preview: Boolean(options.preview) } : null;
+    this.confirm = null;
+    this.status = null;
     this.width = 920;
-    this.load(cx, options.draft?.profile);
-    if (!checking() && !this.draft) this.search.focus();
+    this.load(cx);
+    if (!checking()) this.search.focus();
   }
 
   layout() {
@@ -88,31 +88,48 @@ export default class Shortcuts extends View {
     return typeof selected === 'string' && selected ? selected : null;
   }
 
-  load(cx, profile) {
+  load(cx) {
     this.loading = true;
-    this.menu = null;
     cx.spawn(async (cx) => {
-      const [registry, omp] = await Promise.allSettled([
-        this.registry ? Promise.resolve(this.registry) : helper('herdr-read.mjs', [appHome()]),
-        helper('omp-read.mjs', profile ? [profile] : []),
-      ]);
-      this.registry = registry.status === 'fulfilled' ? registry.value : null;
-      this.errors.registry = registry.status === 'fulfilled' ? null : 'Could not read mod registrations. Custom commands are not listed.';
-      this.omp = omp.status === 'fulfilled' ? omp.value : null;
-      this.errors.omp = omp.status === 'fulfilled' ? null : 'Could not read local OMP files. Check that Bun is available to Herdr, then retry.';
-      this.loading = false;
-      this.version++;
-      if (this.draft && !this.editor) await this.openDraft(cx);
+      await this.read();
       cx.notify();
     });
   }
 
+  async read() {
+    const [registry, omp] = await Promise.allSettled([
+      helper('herdr-read.mjs', [appHome(), registryFolder()]),
+      helper('omp-read.mjs', []),
+    ]);
+    this.registry = registry.status === 'fulfilled' ? registry.value : null;
+    this.errors.registry = this.registry ? null : 'Could not read the commands and mods. Your own commands are not listed.';
+    this.omp = omp.status === 'fulfilled' ? omp.value : null;
+    this.errors.omp = this.omp ? null : 'Could not read the OMP files. Check that Bun is available to Herdr, then retry.';
+    this.loading = false;
+    this.version++;
+  }
+
+  customs() {
+    return new Map((this.registry?.commands ?? []).map((command) => [command.id, command]));
+  }
+
   rows() {
     const layout = this.layout();
-    const key = `${this.version}|${layout}|${this.focus}`;
+    const key = `${this.version}|${layout}`;
     if (this.rowKey !== key) {
-      const omp = ompRows(this.omp);
-      this.allRows = [...herdrRows(this.bindings, this.catalog, layout, this.focus), ...customRows(this.registry, this.bindings, layout), ...omp];
+      const disabled = this.registry?.disabled.herdr ?? [];
+      const herdr = herdrRows(this.bindings, this.commandMap, layout, { customs: this.customs(), disabled, variants: this.registry?.variants });
+      const omp = [...customOmpRows(this.registry), ...ompRows(this.omp)];
+      for (const row of omp) {
+        const taker = row.chords.length ? herdrTakes(row.chords[0], herdr) : null;
+        if (taker) {
+          row.works = 'Herdr takes this key';
+          row.note = `OMP never gets it. Herdr uses it for: ${taker.title}.`;
+        }
+      }
+      const rank = (row) => row.custom ? 0 : !row.here ? 4 : row.source === 'OMP' ? 2 : row.unbound ? 3 : 1;
+      this.allRows = [...herdr, ...unboundRows(this.registry, herdr, this.commandMap), ...omp]
+        .map((row, order) => [rank(row), order, row]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((entry) => entry[2]);
       this.extensions = extensionRows(this.omp, omp);
       this.rowKey = key;
     }
@@ -126,201 +143,272 @@ export default class Shortcuts extends View {
     return this.found.results;
   }
 
-  // ---- editor ----
+  // ---- change plans ----
 
-  open(cx, editor) {
-    const row = editor.row;
-    this.editor = { plan: null, status: null, ...editor };
-    this.menu = null;
-    if (editor.source === 'Herdr') {
-      this.chordInput.set_value(editor.chord ?? (row && editor.op !== 'add' ? row.key : ''));
-      this.actionInput.set_value(editor.action ?? (row ? escapeSend(row.raw) : ''));
-      this.editor.scope ??= editor.op === 'add' ? 'layout' : 'section';
-    } else {
-      this.chordInput.set_value(editor.chord ?? (row ? row.chords.join(', ') : ''));
-      this.actionInput.set_value(editor.action ?? row?.action ?? '');
-      this.editor.mode ??= editor.op === 'delete' ? 'remove' : 'set';
+  orcaSections() {
+    const variants = this.registry?.variants ?? [];
+    return variants.map((name) => `layout:${name}`);
+  }
+
+  primary(sections) {
+    const own = `layout:${this.layout()}`;
+    return sections.includes(own) ? own : sections[0];
+  }
+
+  async keysPlan(change) {
+    const path = `${appHome()}/keys.json`;
+    const text = await readTextFile(path);
+    if (text === null) return { errors: ['keys.json does not exist. Change one key in Herdr Settings first.'] };
+    const plan = planHerdr({ text, commands: [...this.commandMap.values()], customs: change.customs ?? this.customs() },
+      { ...change, primary: this.primary(change.sections) });
+    plan.writes = plan.errors.length ? [] : [{ path, base: text, next: plan.next, backup: true }];
+    return plan;
+  }
+
+  async ompPlan(action, chords) {
+    const plan = planOmp(this.omp, { action, chords });
+    if (!plan.errors.length) {
+      const written = await helper('omp-write.mjs', [JSON.stringify({ action, chords })]);
+      if (written.error) plan.errors.push(written.error);
+      else Object.assign(plan, { omp: { action, chords, base: written.base }, path: written.path });
     }
-    if (!checking() && editor.op !== 'delete') this.chordInput.focus();
-    cx.notify();
+    plan.writes = [];
+    return plan;
   }
 
-  async openDraft(cx) {
-    const draft = this.draft;
-    this.draft = null;
-    const source = draft.source === 'OMP' ? 'OMP' : 'Herdr';
-    const op = ['add', 'edit', 'delete'].includes(draft.op) ? draft.op : 'add';
-    const row = this.rows().find((item) => item.source === source && (item.raw ?? item.action) === draft.target
-      && (!draft.section || item.scope === draft.section));
-    if (op !== 'add' && !row) return;
-    this.open(cx, { source, op, row, chord: draft.chord, action: draft.action, scope: draft.scope, mode: draft.mode });
-    if (draft.preview) await this.preview(cx);
+  async disabledWrite(change) {
+    const path = `${registryFolder()}/disabled.json`;
+    const base = await readTextFile(path);
+    const value = base === null ? {} : JSON.parse(base);
+    const next = { herdr: value.herdr ?? [], omp: value.omp ?? [] };
+    change(next);
+    return { path, base, next: json(next) };
   }
 
-  async preview(cx) {
-    const editor = this.editor;
-    editor.status = null;
-    try {
-      await this.plan(editor);
-    } catch (error) {
-      editor.plan = { errors: [`Could not prepare the change: ${error?.message ?? error}`] };
+  /** The plan for Disable, Enable or Delete of a row's keybind. */
+  async rowPlan(row, op) {
+    if (row.source === 'Herdr') {
+      const plan = await this.keysPlan({ op, row, sections: row.sections });
+      if (plan.errors.length || (op === 'delete' && !row.off)) return plan;
+      const changed = plan.changes.map((change) => change.section);
+      plan.writes.push(await this.disabledWrite((list) => {
+        list.herdr = list.herdr.filter((entry) => !(chordId(entry.key) === row.id && entry.action === row.raw));
+        if (op === 'disable') list.herdr.push({ key: row.key, action: row.raw, sections: changed });
+      }));
+      return plan;
     }
-    cx.notify();
+    if (row.custom) return this.customKeyPlan(row, null);
+    const saved = (this.registry?.disabled.omp ?? []).find((entry) => entry.action === row.action);
+    const chords = op === 'disable' ? [] : op === 'enable' ? saved?.chords ?? null : null;
+    const plan = await this.ompPlan(row.action, chords);
+    if (!plan.errors.length && (op !== 'delete' || saved)) {
+      plan.writes.push(await this.disabledWrite((list) => {
+        list.omp = list.omp.filter((entry) => entry.action !== row.action);
+        if (op === 'disable' && row.yours) list.omp.push({ action: row.action, chords: row.chords });
+      }));
+    }
+    return plan;
   }
 
-  async plan(editor) {
-    if (editor.source === 'Herdr') {
-      const text = await readTextFile(`${appHome()}/keys.json`);
-      if (text === null) editor.plan = { errors: ['keys.json does not exist. Herdr uses its shipped keys until you change one in Settings.'] };
-      else {
-        editor.plan = planHerdr({
-          text, layout: this.layout(), variants: this.registry?.variants ?? [], commands: this.catalog,
-          modCommands: this.registry?.modCommands ?? [], mods: this.registry?.mods ?? [],
-        }, {
-          op: editor.op, scope: editor.scope, chord: this.chordInput.value(), action: this.actionInput.value(),
-          row: editor.row && { section: editor.row.scope, key: editor.row.key, action: editor.row.raw },
-        });
-      }
-    } else {
-      const action = this.actionInput.value().trim();
-      const typed = editor.mode === 'set' ? ompChords(this.chordInput.value()) : null;
-      const chords = editor.mode === 'remove' ? null : editor.mode === 'disable' ? [] : typed;
-      if (editor.mode === 'set' && !typed?.length) {
-        editor.plan = { errors: ['Enter one or more chords, for example Alt+P or Alt+P, F5.'] };
-      } else {
-        const plan = planOmp(this.omp, { action, chords });
-        if (!plan.errors.length) {
-          const written = await helper('omp-write.mjs', [JSON.stringify({ profile: this.omp.profile, action, chords })]);
-          if (written.error) plan.errors.push(written.error);
-          else Object.assign(plan, { path: written.path, base: written.base, lines: lineChanges(written.before, written.after), profile: this.omp.profile });
+  /** The OMP keybind of one of your commands lives in its command file. */
+  async customKeyPlan(row, chord) {
+    const path = `${registryFolder()}/commands/${row.custom}.json`;
+    const base = await readTextFile(path);
+    if (base === null) return { errors: [`${path} does not exist.`] };
+    const definition = JSON.parse(base);
+    const replaced = [];
+    let ompKey;
+    if (chord !== null) {
+      const list = ompChords(chord);
+      if (list?.length !== 1) return { errors: ['Record one keybind, such as alt-k.'] };
+      ompKey = list[0];
+      for (const other of this.rows()) {
+        if (other.source === 'OMP' && other.action !== row.action && other.chords.some((value) => chordId(value) === chordId(ompKey))) {
+          replaced.push(`${formatChord(ompKey)} is also: ${other.title}.`);
         }
-        editor.plan = plan;
       }
-    }
+      definition.ompKey = ompKey;
+    } else delete definition.ompKey;
+    return { errors: [], replaced, notes: [], kept: [], restart: true, path, writes: [{ path, base, next: json(definition) }] };
   }
 
-  save(cx) {
-    const editor = this.editor;
-    const plan = editor?.plan;
-    if (!plan || plan.errors.length || editor.saving) return;
-    editor.saving = true;
-    cx.notify();
+  /** Where a new keybind goes. Your commands run from the sidebar mod of the Orca layouts. */
+  addSections(row, terminalOnly) {
+    if (terminalOnly) return ['terminal'];
+    const orca = this.orcaSections();
+    const layout = this.layout();
+    return row.custom || orca.includes(`layout:${layout}`) ? orca : ['global'];
+  }
+
+  async editorPlan(editor) {
+    const chord = this.keyInput.value().trim();
+    if (editor.type === 'new') return this.newPlan(editor, chord);
+    const { row } = editor;
+    if (row.source === 'Herdr') {
+      const sections = row.unbound ? this.addSections(row, editor.terminalOnly) : row.sections;
+      return this.keysPlan({ op: row.unbound ? 'add' : 'edit', row: row.unbound ? null : row, action: row.raw, chord, sections });
+    }
+    if (row.custom) return this.customKeyPlan(row, chord);
+    const chords = ompChords(chord);
+    if (!chords?.length) return { errors: ['Record a keybind, or type one such as alt-p.'] };
+    const plan = await this.ompPlan(row.action, chords);
+    if (chords.some((value) => parseChord(value)?.mods.includes('cmd'))) plan.notes.push('Terminals usually keep ⌘ keys, so OMP may not get it.');
+    return plan;
+  }
+
+  async newPlan(editor, chord) {
+    const text = this.commandInput.value();
+    if (editor.kind === 'type') {
+      if (!text) return { errors: ['Enter the text to type.'] };
+      return this.keysPlan({ op: 'add', action: `send:${text}${editor.enter ? '\r' : ''}`, chord, sections: ['terminal'] });
+    }
+    const title = this.nameInput.value().trim();
+    const id = slug(title);
+    if (!id) return { errors: ['Enter a name.'] };
+    if (!text.trim()) return { errors: ['Enter the command to run.'] };
+    const path = `${registryFolder()}/commands/${id}.json`;
+    if (await readTextFile(path) !== null) return { errors: [`A command named "${id}" exists. Use another name.`] };
+    const apps = editor.apps === 'both' ? ['herdr', 'omp'] : [editor.apps];
+    const definition = { title, command: text.trim(), show: editor.show, apps };
+    let plan = { errors: [], replaced: [], notes: [], kept: [], writes: [] };
+    if (chord && apps.includes('herdr')) {
+      const customs = new Map([...this.customs(), [id, definition]]);
+      plan = await this.keysPlan({ op: 'add', action: `${runPrefix}${id}`, chord, sections: this.addSections({ custom: id }, false), customs });
+      if (plan.errors.length) return plan;
+    } else if (chord) {
+      const list = ompChords(chord);
+      if (list?.length !== 1) return { errors: ['Record one keybind, such as alt-k.'] };
+      definition.ompKey = list[0];
+    }
+    plan.writes.unshift({ path, base: null, next: json(definition) });
+    plan.path = path;
+    plan.restart = apps.includes('omp');
+    return plan;
+  }
+
+  async apply(plan) {
+    if (plan.omp) {
+      const written = await helper('omp-write.mjs', [JSON.stringify({ ...plan.omp, apply: true })]);
+      if (written.error) throw new Error(written.error);
+    }
+    const keysPath = `${appHome()}/keys.json`;
+    let backup = null;
+    for (const write of plan.writes) {
+      if (write.backup) {
+        backup = `${write.path}.bak-${stamp()}`;
+        await writeTextFile(backup, write.base, null);
+      }
+      await writeTextFile(write.path, write.next, write.base);
+      if (write.path === keysPath) {
+        this.bindings = bindingsOf(write.next);
+        // The app reports a rejected keys.json in keys.error, shortly after it reads the file.
+        await exec('sleep', ['0.7']);
+        const rejected = await readTextFile(`${appHome()}/keys.error`);
+        if (rejected) throw new Error(`Herdr rejected keys.json: ${rejected.trim()} Backup: ${backup}`);
+      }
+    }
+    await this.read();
+    return plan.omp || plan.restart ? 'Saved. Restart running OMP sessions to use it.' : 'Saved. It works now.';
+  }
+
+  run(cx, task, fail) {
     cx.spawn(async (cx) => {
       try {
-        if (plan.source === 'Herdr') await this.saveHerdr(editor, plan);
-        else await this.saveOmp(editor, plan);
+        await task();
       } catch (error) {
-        editor.status = { ok: false, text: `Not saved: ${error?.message ?? error}` };
+        fail(`${error?.message ?? error}`);
       }
-      editor.saving = false;
-      editor.plan = null;
-      this.version++;
       cx.notify();
     });
   }
 
-  async saveHerdr(editor, plan) {
-    const path = `${appHome()}/keys.json`;
-    const current = await readTextFile(path);
-    if (current !== plan.base) throw new Error('keys.json changed on disk. Preview the change again.');
-    const backup = `${path}.bak-${new Date().toISOString().replace(/[-:.Z]/g, '').replace('T', '-')}`;
-    await writeTextFile(backup, current, null);
-    await writeTextFile(path, plan.next, current);
-    this.bindings = bindingsOf(plan.next);
-    // The app reports a rejected keys.json in keys.error, shortly after it reads the file.
-    await exec('sleep', ['0.7']);
-    const rejected = await readTextFile(`${appHome()}/keys.error`);
-    editor.status = rejected
-      ? { ok: false, text: `Herdr rejected the file: ${rejected.trim()} Backup: ${backup}` }
-      : { ok: true, text: `Saved. Herdr applies keys.json now. Backup: ${backup}` };
+  review(cx) {
+    const editor = this.editor;
+    editor.status = null;
+    this.run(cx, async () => { editor.plan = await this.editorPlan(editor); },
+      (message) => { editor.plan = { errors: [`Could not prepare the change: ${message}`] }; });
   }
 
-  async saveOmp(editor, plan) {
-    const written = await helper('omp-write.mjs', [JSON.stringify({ profile: plan.profile, action: plan.action, chords: plan.chords, base: plan.base, apply: true })]);
-    if (written.error) throw new Error(written.error);
-    this.omp = await helper('omp-read.mjs', [plan.profile]);
-    editor.status = { ok: true, text: `Saved ${written.path}.${written.backup ? ` Backup: ${written.backup}.` : ''} Running OMP sessions keep their old keys. Restart them to use the change.` };
+  save(cx, holder) {
+    const plan = holder.plan;
+    if (!plan || plan.errors.length || holder.saving) return;
+    holder.saving = true;
+    cx.notify();
+    this.run(cx, async () => {
+      this.status = { ok: true, text: await this.apply(plan) };
+      this.editor = null;
+      this.confirm = null;
+    }, (message) => {
+      holder.saving = false;
+      holder.plan = { errors: [`Not saved: ${message}`] };
+    });
   }
 
-  // ---- render ----
+  ask(cx, row, op) {
+    const confirm = { id: rowId(row), op, plan: null };
+    this.confirm = confirm;
+    this.status = null;
+    cx.notify();
+    this.run(cx, async () => {
+      confirm.plan = op === 'remove-command'
+        ? { errors: [], replaced: [], notes: ['The command file is deleted.'], kept: [], writes: [], remove: `${registryFolder()}/commands/${row.custom}.json` }
+        : await this.rowPlan(row, op);
+    }, (message) => { confirm.plan = { errors: [`Could not prepare the change: ${message}`] }; });
+  }
 
-  renderRow(t, row, index, narrow) {
-    const state = row.blockedBy ? `${row.status} by ${row.blockedBy}` : row.status;
-    const scope = div().min_w(0).text_size(11).text_color(t.muted)
-      .child(`${row.scope} · ${state}`).when(Boolean(row.path), (e) => e.tooltip(row.path));
-    const details = v_flex().flex_1().min_w(0).gap(1)
-      .child(div().font_medium().child(row.title))
-      .when(row.action !== row.title, (e) => e.child(div().text_size(11).text_color(t.dim).child(row.action)))
-      .when(Boolean(row.description), (e) => e.child(muted(t, row.description)));
-    const caps = keyCaps(t, row.chords, row.status === 'No key binding' ? 'No key' : 'Unbound');
-    const actions = h_flex().gap(4).flex_none().justify_end();
-    if (row.source === 'OMP') {
-      if (!this.omp?.frozen && this.omp) {
-        actions.child(button(t, `edit-${index}`, 'Edit', (cx) => this.open(cx, { source: 'OMP', op: 'edit', row }), { small: true }));
-        if (/^(Profile|Default-profile) remap$|^Disabled by (default-)?profile$/i.test(row.status)) {
-          actions.child(button(t, `delete-${index}`, 'Delete', (cx) => this.open(cx, { source: 'OMP', op: 'delete', row }), { small: true }));
-        }
-      }
-    } else if (row.unbound) {
-      if (row.scope !== 'Custom command') actions.child(button(t, `bind-${index}`, 'Bind', (cx) => this.open(cx, { source: 'Herdr', op: 'add', row }), { small: true }));
-    } else if (!row.locked) {
-      actions.child(button(t, `edit-${index}`, 'Edit', (cx) => this.open(cx, { source: 'Herdr', op: 'edit', row }), { small: true }))
-        .child(button(t, `delete-${index}`, 'Delete', (cx) => this.open(cx, { source: 'Herdr', op: 'delete', row }), { small: true }));
+  removeCommand(cx, confirm) {
+    this.run(cx, async () => {
+      const result = await exec('rm', ['--', confirm.plan.remove]);
+      if (result.code !== 0) throw new Error(result.stderr?.trim() || 'rm failed');
+      await this.read();
+      this.confirm = null;
+      this.status = { ok: true, text: 'Command deleted.' };
+    }, (message) => { confirm.plan = { errors: [`Not deleted: ${message}`] }; });
+  }
+
+  // ---- editor ----
+
+  open(cx, editor) {
+    this.editor = { plan: null, status: null, ...editor };
+    this.confirm = null;
+    this.status = null;
+    this.recording = false;
+    this.keyInput.set_value(editor.row && !editor.row.unbound ? editor.row.key : '');
+    this.nameInput.set_value('');
+    this.commandInput.set_value('');
+    cx.notify();
+  }
+
+  record(cx) {
+    this.recording = true;
+    // A chord that Herdr already binds runs its action before a key handler sees it.
+    // Binding the same chords for the recorder's own context takes them back.
+    const taken = [...new Set(keys().map((binding) => binding.keys))].filter((key) => chordId(key) !== lockedChord);
+    try {
+      cx.bind_keys(taken.map((keystroke, index) => ({ keystroke, action: `moby-record-${index}`, context: recorder })));
+      this.recordKeys = taken;
+    } catch (error) {
+      this.recordKeys = [];
+      this.editor.status = { ok: false, text: `Recording cannot take keys that are in use: ${error?.message ?? error}` };
     }
-    const line = (narrow ? v_flex() : h_flex()).id(`shortcut-${index}`).gap(narrow ? 3 : 10).p(7)
-      .border_b(1).border_color(t.border).role('list_item');
-    const badge = h_flex().w(52).flex_none().child(sourceBadge(t, row.source));
-    if (narrow) {
-      return line.child(h_flex().items_center().gap(7).child(badge).child(caps).child(div().flex_1()).child(actions))
-        .child(details).child(scope);
-    }
-    return line.items_start().child(badge).child(caps.w(132).flex_none()).child(details)
-      .child(scope.w(150).flex_none()).child(actions.w(96));
+    this.recorderFocus.focus();
+    cx.notify();
   }
 
-  renderExtensions(t) {
-    const query = this.search.value();
-    const groups = this.extensions.map(({ file, path, entries }) => {
-      const items = entries.map((entry) => ({ ...entry, source: 'OMP extension', title: entry.name, action: file, scope: entry.kind,
-        chords: entry.chord ? [entry.chord] : [] }));
-      return { file, path, items: searchShortcuts(items, query) };
-    }).filter((group) => !query.trim() || group.items.length);
-    const dynamic = (this.omp?.extensions ?? []).reduce((total, file) => total + file.dynamic, 0);
-    return v_flex().gap(8)
-      .children(groups.map(({ file, path, items }) => v_flex().gap(2)
-        .child(h_flex().gap(8).items_center().child(div().font_semibold().child(file)).child(div().text_size(11).text_color(t.dim).child(path)))
-        .when(items.length === 0, (e) => e.child(muted(t, 'Registers no key or command (event hooks only).')))
-        .children(items.map((entry) => h_flex().items_start().gap(10).px(7).py(4).border_b(1).border_color(t.border)
-          .child(entry.chord ? keyCaps(t, entry.chords, '').w(132).flex_none() : div().w(132).flex_none().font_semibold().child(entry.name))
-          .child(div().flex_1().min_w(0).child(entry.description || 'No description in the source.'))
-          .child(div().w(190).flex_none().text_size(11).text_color(t.muted).child(entry.status))))))
-      .when(groups.length === 0, (e) => e.child(muted(t, 'No matching extension entry.').p(8)))
-      .child(muted(t, `Read from the ${this.omp?.profile ?? 'selected'} profile's extension and hook files. Plugin and --extension files are not read.${dynamic ? ` ${dynamic} registrations use variables and are not listed.` : ''} Change an extension key in its source file.`));
+  captured(cx, keystroke) {
+    this.recording = false;
+    if (keystroke !== 'escape') this.keyInput.set_value(keystroke);
+    if (this.editor) this.editor.plan = null;
+    cx.notify();
   }
 
   field(t, label, element) {
-    return h_flex().items_start().gap(10).child(div().w(74).flex_none().pt(5).text_color(t.muted).child(label))
+    return h_flex().items_start().gap(10).child(div().w(90).flex_none().pt(5).text_color(t.muted).child(label))
       .child(v_flex().flex_1().min_w(0).gap(4).child(element));
   }
 
   input(t, state) {
     return Input.new(state).h(30).px(7).rounded(4).bg(t.background).border_1().border_color(t.input);
-  }
-
-  suggestions(t) {
-    const editor = this.editor;
-    const typed = this.actionInput.value().trim().toLowerCase();
-    let names;
-    if (editor.source === 'OMP') names = ompRows(this.omp).map((row) => row.action);
-    else names = [...this.catalog.map((command) => command.name), ...(this.registry?.modCommands ?? []).map((entry) => entry.command), 'terminal'];
-    if (names.includes(typed)) return null;
-    const matches = names.filter((name) => name.toLowerCase().includes(typed)).slice(0, 6);
-    return h_flex().flex_wrap().gap(4).children(matches.map((name) => button(t, `suggest-${name}`, name, (cx) => {
-      this.actionInput.set_value(name);
-      editor.plan = null;
-      if (editor.source === 'OMP') this.chordInput.set_value(ompRows(this.omp).find((row) => row.action === name)?.chords.join(', ') ?? '');
-      cx.notify();
-    }, { small: true })));
   }
 
   choices(t, id, options, selected, choose) {
@@ -332,98 +420,163 @@ export default class Shortcuts extends View {
     }, { active: value === selected, role: 'radio_button', small: true })));
   }
 
-  renderEditor(t) {
-    const editor = this.editor;
-    const { op, source, row } = editor;
-    const herdr = source === 'Herdr';
-    const title = op === 'add' ? 'Add binding' : op === 'edit' ? 'Edit binding' : 'Delete binding';
-    const form = v_flex().id('shortcuts-editor').flex_1().min_h(0).overflow_y_scrollbar().gap(8)
-      .child(h_flex().items_center().gap(8).child(sourceBadge(t, source)).child(div().font_semibold().child(title))
-        .when(Boolean(row && op !== 'add'), (e) => e.child(muted(t, `${row.title} (${row.scope})`))));
-    if (op === 'add' && !row) {
-      form.child(this.field(t, 'Program', this.choices(t, 'source', [['Herdr', 'Herdr app'], ['OMP', 'OMP program']], source, (value) => {
-        this.editor = { source: value, op: 'add', plan: null, status: null, scope: 'layout', mode: 'set' };
-        this.chordInput.set_value('');
-        this.actionInput.set_value('');
-      })));
-    }
-    if (herdr) {
-      if (op !== 'delete') {
-        const chord = parseChord(this.chordInput.value());
-        form.child(this.field(t, 'Chord', v_flex().gap(3).child(this.input(t, this.chordInput))
-          .when(Boolean(chord), (e) => e.child(muted(t, `Reads as ${formatChord(this.chordInput.value())}`)))));
-        const typed = this.actionInput.value().trim();
-        form.child(this.field(t, 'Action', v_flex().gap(3).child(this.input(t, this.actionInput))
-          .when(Boolean(typed), (e) => {
-            const about = describe(unescapeSend(typed), this.commandMap);
-            return e.child(muted(t, `${about.title}: ${about.description}`));
-          })
-          .child(this.suggestions(t) ?? div())));
-      }
-      const layout = this.layout();
-      const variants = this.registry?.variants ?? [];
-      const orca = ['orca', `All Orca layouts (${variants.length})`];
-      let scopes;
-      if (op === 'add') {
-        scopes = [['layout', layout ? `This layout (${layout})` : 'This layout'], orca, ['global', 'All layouts (global)'], ['terminal', 'Terminal focus'],
-          ...this.contexts.filter((value) => value.startsWith('mod:')).map((value) => [value, focusLabel(value)])];
-      } else {
-        scopes = [['section', `Only ${row.scope}`], ...(variants.includes(row.scope.slice(7)) ? [orca] : [])];
-      }
-      form.child(this.field(t, 'Scope', this.choices(t, 'scope', scopes, editor.scope, (value) => { this.editor.scope = value; })));
-    } else {
-      if (op === 'add') {
-        form.child(this.field(t, 'Action', v_flex().gap(3).child(this.input(t, this.actionInput)).child(this.suggestions(t) ?? div())));
-      }
-      if (op !== 'delete') {
-        form.child(this.field(t, 'Change', this.choices(t, 'mode', [['set', 'Set chords'], ['disable', 'Disable action'], ['remove', 'Remove remap']], editor.mode,
-          (value) => { this.editor.mode = value; })));
-        if (editor.mode === 'set') form.child(this.field(t, 'Chords', this.input(t, this.chordInput)));
-      }
-      form.child(this.field(t, 'Profile', h_flex().flex_wrap().gap(4).children((this.omp?.profiles ?? []).map((profile) =>
-        button(t, `edit-profile-${profile}`, profile, (cx) => {
-          this.editor.plan = null;
-          this.editor.status = null;
-          this.load(cx, profile);
-          cx.notify();
-        }, { active: profile === this.omp.profile, role: 'radio_button', small: true })))));
-      if (this.omp?.frozen) form.child(muted(t, `The ${this.omp.profile} profile is frozen. The panel does not write it.`));
-    }
-    form.child(h_flex().gap(6)
-      .child(button(t, 'editor-preview', 'Preview change', (cx) => { cx.spawn(async (cx) => this.preview(cx)); }))
-      .when(Boolean(editor.plan && !editor.plan.errors.length), (e) => e.child(button(t, 'editor-save',
-        editor.saving ? 'Saving…' : 'Save', (cx) => this.save(cx), { active: true })))
-      .child(button(t, 'editor-back', editor.status?.ok ? 'Done' : 'Cancel', (cx) => { this.editor = null; cx.notify(); })));
-    if (editor.status) form.child(div().text_color(editor.status.ok ? t.done : t.blocked).child(editor.status.text));
-    if (editor.plan) form.child(this.renderPlan(t, editor.plan));
-    return form;
+  keyField(t) {
+    const chord = this.keyInput.value().trim();
+    const box = v_flex().id('shortcuts-recorder').gap(3).key_context(recorder).track_focus(this.recorderFocus)
+      .on_key_down((event, cx) => {
+        if (!this.recording) return;
+        cx.stop_propagation();
+        this.captured(cx, event.keystroke);
+      })
+      .child(h_flex().gap(6).items_center()
+        .child(this.input(t, this.keyInput).flex_1())
+        .child(button(t, 'shortcuts-record', this.recording ? 'Press the keys now (Esc stops)' : 'Record',
+          (cx) => this.record(cx), { active: this.recording })));
+    this.recordKeys.forEach((keystroke, index) => box.on_action(`moby-record-${index}`, (_event, cx) => {
+      if (this.recording) this.captured(cx, keystroke);
+    }));
+    return box.when(Boolean(parseChord(chord)), (e) => e.child(muted(t, `Reads as ${formatChord(chord)}`)));
   }
 
+  renderEditor(t) {
+    const editor = this.editor;
+    const { type, row } = editor;
+    const form = v_flex().id('shortcuts-editor').flex_1().min_h(0).overflow_y_scrollbar().gap(10);
+    if (type === 'key') {
+      form.child(h_flex().items_center().gap(8).child(sourceBadge(t, row.source))
+        .child(div().font_semibold().child(`Keybind for: ${row.title}`)))
+        .child(muted(t, row.description));
+      form.child(this.field(t, 'Keybind', this.keyField(t)));
+      if (row.source === 'Herdr' && row.unbound && !row.custom) {
+        form.child(this.field(t, 'Works in', this.choices(t, 'works', [['app', 'App and terminal'], ['terminal', 'Terminal only']],
+          editor.terminalOnly ? 'terminal' : 'app', (value) => { editor.terminalOnly = value === 'terminal'; })));
+      } else {
+        form.child(this.field(t, 'Works in', div().pt(5).child(row.unbound ? (row.source === 'OMP' ? 'Terminal (OMP)' : 'App and terminal, Orca layouts') : [row.works, row.layouts].filter(Boolean).join(', '))));
+      }
+    } else {
+      form.child(div().font_semibold().child('New command'))
+        .child(muted(t, 'For an action that Herdr or OMP already has, find it in the list and press Add keybind.'))
+        .child(this.field(t, 'It should', this.choices(t, 'kind', [['run', 'Run a terminal command'], ['type', 'Type text into the terminal']],
+          editor.kind, (value) => { editor.kind = value; })));
+      if (editor.kind === 'run') {
+        form.child(this.field(t, 'Name', this.input(t, this.nameInput)))
+          .child(this.field(t, 'Command', this.input(t, this.commandInput)))
+          .child(this.field(t, 'Show it', this.choices(t, 'show', [['tab', 'In a new tab'], ['right', 'In a split on the right'],
+            ['down', 'In a split below'], ['background', 'In the background'], ['type', 'Type it into my terminal']],
+          editor.show, (value) => { editor.show = value; })))
+          .child(this.field(t, 'Use it in', this.choices(t, 'apps', [['herdr', 'Herdr'], ['omp', 'OMP'], ['both', 'Herdr and OMP']],
+            editor.apps, (value) => { editor.apps = value; })));
+      } else {
+        form.child(this.field(t, 'Text', this.input(t, this.commandInput)))
+          .child(this.field(t, 'Then', this.choices(t, 'enter', [['yes', 'Press Enter'], ['no', 'Do not press Enter']],
+            editor.enter ? 'yes' : 'no', (value) => { editor.enter = value === 'yes'; })))
+          .child(this.field(t, 'Works in', div().pt(5).child('Terminal only')));
+      }
+      form.child(this.field(t, 'Keybind', this.keyField(t)));
+    }
+    if (editor.status) form.child(div().text_color(t.blocked).child(editor.status.text));
+    if (editor.plan) form.child(this.renderPlan(t, editor.plan));
+    const ready = Boolean(editor.plan && !editor.plan.errors.length);
+    return form.child(h_flex().gap(6)
+      .child(ready
+        ? button(t, 'editor-confirm', editor.saving ? 'Saving…' : 'Confirm', (cx) => this.save(cx, editor), { active: true })
+        : button(t, 'editor-save', 'Save', (cx) => this.review(cx), { active: true }))
+      .child(button(t, 'editor-back', 'Cancel', (cx) => { this.editor = null; this.recording = false; cx.notify(); })));
+  }
+
+  /** What a change does, in plain words. Empty lists are not shown. */
   renderPlan(t, plan) {
-    const value = (action) => action === undefined ? '(none)' : describe(typeof action === 'string' ? action : JSON.stringify(action), this.commandMap).action;
-    const section = (label, lines, color) => lines?.length
-      ? v_flex().gap(1).child(div().font_medium().text_color(color ?? t.foreground).child(label))
-        .children(lines.map((line) => div().text_size(12).child(line)))
-      : div();
-    const changes = plan.source === 'Herdr'
-      ? groupChanges(plan.changes ?? []).map((change) => `${formatChord(change.key)}: ${value(change.before)} → ${value(change.after)}  in ${change.sections.join(', ')}`)
-      : plan.path ? [plan.path, `${plan.action}: ${plan.before} → ${plan.after}`, ...plan.lines] : [];
-    return v_flex().gap(6).p(8).rounded(6).border_1().border_color(t.border).bg(t.background)
-      .child(section('Cannot save', plan.errors, t.blocked))
-      .when(!plan.errors.length, (e) => e
-        .child(section(plan.source === 'Herdr' ? 'keys.json changes' : 'File change', changes))
-        .child(section('Kept as they are', (plan.kept ?? []).map((item) => `${item.section} ${item.reason}.`)))
-        .child(section('Conflicts', plan.conflicts.length ? plan.conflicts : ['None found.']))
-        .child(section('After removal', plan.fallback))
-        .child(section('Warnings', plan.warnings, t.blocked)));
+    const box = v_flex().gap(3).p(8).rounded(6).border_1().border_color(plan.errors.length ? t.blocked : t.border).bg(t.background);
+    if (plan.errors.length) return box.children(plan.errors.map((line) => div().text_color(t.blocked).child(line)));
+    const lines = [...plan.replaced, ...plan.notes, ...plan.kept.map((line) => `Not changed: ${line}`)];
+    const files = plan.remove ? [plan.remove] : [...(plan.omp ? [plan.path] : []), ...plan.writes.map((write) => write.path)];
+    return box.children((lines.length ? lines : ['No other keybind is affected.']).map((line) => div().text_size(12).child(line)))
+      .child(div().text_size(11).text_color(t.dim).child(`Writes: ${files.join(', ')}`));
+  }
+
+  // ---- list ----
+
+  actions(t, row, index) {
+    const box = h_flex().gap(4).flex_none().justify_end().flex_wrap();
+    const add = (name, label, fn) => box.child(button(t, `${name}-${index}`, label, fn, { small: true }));
+    if (row.locked) return box;
+    if (row.unbound) {
+      add('bind', 'Add keybind', (cx) => this.open(cx, { type: 'key', row }));
+      if (row.custom && row.source === 'Herdr') add('remove', 'Delete command', (cx) => this.ask(cx, row, 'remove-command'));
+      return box;
+    }
+    if (row.off) add('enable', 'Enable', (cx) => this.ask(cx, row, 'enable'));
+    else {
+      add('edit', 'Edit', (cx) => this.open(cx, { type: 'key', row }));
+      // One of your OMP commands has no off state: delete its keybind instead.
+      if (!(row.source === 'OMP' && row.custom) && row.raw !== 'terminal') add('disable', 'Disable', (cx) => this.ask(cx, row, 'disable'));
+    }
+    if (row.source === 'Herdr' || row.custom || row.yours) add('delete', 'Delete', (cx) => this.ask(cx, row, 'delete'));
+    return box;
+  }
+
+  renderRow(t, row, index, narrow) {
+    const details = v_flex().flex_1().min_w(0).gap(1)
+      .child(div().font_medium().child(row.title))
+      .when(Boolean(row.description), (e) => e.child(muted(t, row.description)))
+      .when(Boolean(row.note), (e) => e.child(div().text_size(12).text_color(t.blocked).child(row.note)));
+    const works = v_flex().min_w(0).id(`works-${index}`).tooltip(row.action)
+      .child(div().text_size(12).text_color(row.off || !row.here ? t.dim : t.foreground).child(row.works))
+      .child(div().text_size(11).text_color(t.muted).child([row.layouts, row.custom ? 'Your command' : row.yours ? 'Changed by you' : ''].filter(Boolean).join(' · ')));
+    const caps = keyCaps(t, row.chords, row.off ? 'Off' : 'No keybind');
+    const line = (narrow ? v_flex() : h_flex()).gap(narrow ? 3 : 10).p(7);
+    const badge = h_flex().w(52).flex_none().child(sourceBadge(t, row.source));
+    if (narrow) {
+      line.child(h_flex().items_center().gap(7).child(badge).child(caps).child(div().flex_1()).child(this.actions(t, row, index)))
+        .child(details).child(works);
+    } else {
+      line.items_start().child(badge).child(caps.w(104).flex_none()).child(details)
+        .child(works.w(140).flex_none()).child(this.actions(t, row, index).w(178));
+    }
+    const holder = v_flex().id(`shortcut-${index}`).border_b(1).border_color(t.border).role('list_item').child(line);
+    const confirm = this.confirm;
+    if (confirm?.id !== rowId(row)) return holder;
+    const verb = { delete: 'Delete this keybind', disable: 'Turn this keybind off', enable: 'Turn this keybind on', 'remove-command': 'Delete this command' }[confirm.op];
+    return holder.child(v_flex().gap(6).px(7).pb(7)
+      .child(div().font_medium().child(`${verb}?`))
+      .child(confirm.plan ? this.renderPlan(t, confirm.plan) : muted(t, 'Checking…'))
+      .child(h_flex().gap(6)
+        .when(Boolean(confirm.plan && !confirm.plan.errors.length), (e) => e.child(button(t, 'row-confirm', confirm.saving ? 'Saving…' : 'Confirm',
+          (cx) => confirm.plan.remove ? this.removeCommand(cx, confirm) : this.save(cx, confirm), { active: true, small: true })))
+        .child(button(t, 'row-cancel', 'Cancel', (cx) => { this.confirm = null; cx.notify(); }, { small: true }))));
+  }
+
+  renderColumns(t, names) {
+    return h_flex().gap(10).px(7).py(3).border_b(1).border_color(t.border).text_size(11).text_color(t.muted).font_semibold()
+      .children(names.map(([name, width]) => width ? div().w(width).flex_none().child(name) : div().flex_1().min_w(0).child(name)));
+  }
+
+  renderExtensions(t) {
+    const query = this.search.value();
+    const groups = this.extensions.map(({ file, path, entries }) => {
+      const items = entries.map((entry) => ({ ...entry, source: 'OMP', title: entry.name, action: file, works: 'Terminal (OMP)',
+        layouts: entry.status, chords: entry.chord ? [entry.chord] : [] }));
+      return { file, path, items: searchShortcuts(items, query), dynamic: (this.omp?.extensions ?? []).find((item) => item.file === file)?.dynamic };
+    }).filter((group) => !query.trim() || group.items.length);
+    return v_flex().gap(8)
+      .children(groups.map(({ file, path, items, dynamic }) => v_flex().gap(2)
+        .child(h_flex().gap(8).items_center().child(div().font_semibold().child(file)).child(div().text_size(11).text_color(t.dim).child(path)))
+        .when(items.length === 0, (e) => e.child(muted(t, dynamic ? 'Its keys and commands come from your command files. See All shortcuts.' : 'No key or command.')))
+        .children(items.map((entry) => h_flex().items_start().gap(10).px(7).py(4).border_b(1).border_color(t.border)
+          .child(entry.chord ? keyCaps(t, entry.chords, '').w(104).flex_none() : div().w(104).flex_none().font_semibold().child(entry.name))
+          .child(div().flex_1().min_w(0).child(entry.description || 'No description in the source.'))
+          .child(v_flex().w(220).flex_none().child(div().text_size(12).child('Terminal (OMP)')).child(div().text_size(11).text_color(t.muted).child(entry.status)))))))
+      .when(groups.length === 0, (e) => e.child(muted(t, 'No matching extension entry.').p(8)))
+      .child(muted(t, 'Change an extension key in its source file.'));
   }
 
   render() {
     const t = theme();
     const rows = this.rows();
-    const layout = this.layout();
     const narrow = this.width < 640;
-    const editing = Boolean(this.editor);
+    const tab = (id, label) => button(t, `tab-${id}`, label, (cx) => {
+      this.section = id; this.editor = null; this.confirm = null; cx.notify();
+    }, { active: this.section === id, role: 'tab' });
     const root = v_flex().id('moby-shortcuts').size_full().min_h(0).p(12).gap(7).bg(t.popover).text_color(t.foreground).text_size(13)
       .on_size_change((size, cx) => {
         if (size.width !== this.width) { this.width = size.width; cx.notify(); }
@@ -431,51 +584,34 @@ export default class Shortcuts extends View {
       .child(h_flex().items_center().justify_between().gap(7)
         .child(h_flex().items_center().gap(8)
           .child(div().text_size(18).font_semibold().child('Shortcuts'))
-          .child(button(t, 'tab-keys', 'All shortcuts', (cx) => { this.section = 'keys'; this.editor = null; this.menu = null; cx.notify(); },
-            { active: this.section === 'keys', role: 'tab' }))
-          .child(button(t, 'tab-extensions', 'OMP extensions', (cx) => { this.section = 'extensions'; this.editor = null; this.menu = null; cx.notify(); },
-            { active: this.section === 'extensions', role: 'tab' })))
+          .child(tab('keys', 'All shortcuts'))
+          .child(tab('extensions', 'OMP extensions')))
         .child(h_flex().gap(6)
-          .when(this.section === 'keys' && !editing, (e) => e.child(button(t, 'shortcuts-add', 'Add binding', (cx) => this.open(cx, { source: 'Herdr', op: 'add' }))))
+          .when(this.section === 'keys' && !this.editor, (e) => e.child(button(t, 'shortcuts-add', 'New command',
+            (cx) => this.open(cx, { type: 'new', kind: 'run', show: 'tab', apps: 'herdr', enter: true }))))
           .child(button(t, 'shortcuts-close', 'Close', () => { const id = props()?.overlay; if (id) closeOverlay(id); }))));
-    if (editing) return root.child(this.renderEditor(t));
+    if (this.editor) return root.child(this.renderEditor(t));
 
-    const selection = (menu, cx) => { this.menu = this.menu === menu ? null : menu; cx.notify(); };
-    root.child(h_flex().items_center().gap(8)
-      .child(muted(t, this.loading ? 'Reading local files…' : `Layout: ${layout ?? 'not reported'}`).flex_1())
-      .when(this.section === 'keys', (e) => e.child(button(t, 'shortcuts-focus', `Focus: ${focusLabel(this.focus)}`, (cx) => selection('focus', cx), { active: this.menu === 'focus' })))
-      .when(Boolean(this.omp), (e) => e.child(button(t, 'shortcuts-profile', `OMP profile: ${this.omp.profile}${this.omp.frozen ? ' (frozen)' : ''}`,
-        (cx) => selection('profile', cx), { active: this.menu === 'profile' })))
-      .when(Boolean(this.errors.omp || this.errors.registry), (e) => e.child(button(t, 'shortcuts-retry', 'Retry', (cx) => { this.registry = null; this.load(cx); cx.notify(); }))));
-    if (this.menu) {
-      root.child(v_flex().id('shortcuts-contexts').max_h(114).gap(3).p(3).overflow_y_scrollbar()
-        .children(this.menu === 'focus' ? this.contexts.map((value) => button(t, `shortcuts-focus-${value}`, focusLabel(value), (cx) => {
-          this.focus = value; this.menu = null; cx.notify();
-        }, { active: value === this.focus })) : this.omp.profiles.map((profile) => button(t, `shortcuts-profile-${profile}`, profile,
-          (cx) => { this.load(cx, profile); cx.notify(); }, { active: profile === this.omp.profile }))));
-    }
     root.child(this.input(t, this.search));
+    if (this.status) root.child(div().text_color(this.status.ok ? t.done : t.blocked).child(this.status.text));
     for (const message of [this.errors.registry, this.errors.omp, ...(this.omp?.warnings ?? []), ...(this.registry?.warnings ?? [])]) {
       if (message) root.child(muted(t, message));
     }
+    if (this.errors.omp || this.errors.registry) root.child(h_flex().child(button(t, 'shortcuts-retry', 'Retry', (cx) => { this.load(cx); cx.notify(); })));
     if (this.section === 'extensions') {
-      return root.child(v_flex().id('shortcuts-extensions').flex_1().min_h(0).overflow_y_scrollbar().child(this.renderExtensions(t)));
+      return root.child(this.renderColumns(t, [['Keybind', 104], ['What it does', 0], ['Works in', 220]]))
+        .child(v_flex().id('shortcuts-extensions').flex_1().min_h(0).overflow_y_scrollbar().child(this.renderExtensions(t)));
     }
     const results = this.results();
     const rest = results.length - this.limit;
-    return root
-      .child(muted(t, `${results.length} of ${rows.length}. Herdr status is for the selected focus. OMP rows are the ${referenceVersion} reference plus local remaps, not a running session.`))
-      .child(v_flex().id('shortcuts-results').flex_1().min_h(0).overflow_y_scrollbar().role('list')
-        .children(results.slice(0, this.limit).map((row, index) => this.renderRow(t, row, index, narrow)))
-        .when(rest > 0, (e) => e.child(h_flex().p(8).child(button(t, 'shortcuts-more', `Show ${Math.min(rest, pageSize)} more (${rest} left)`,
-          (cx) => { this.limit += pageSize; cx.notify(); }))))
-        .when(results.length === 0, (e) => e.child(muted(t, 'No matching shortcuts.').p(8))));
+    root.child(muted(t, this.loading ? 'Reading local files…'
+      : `${results.length} of ${rows.length}, for your layout ${this.layout() ?? '(not reported)'}. OMP keys: ${referenceVersion} defaults and your changes.`))
+      .child(muted(t, legend));
+    if (!narrow) root.child(this.renderColumns(t, [['App', 52], ['Keybind', 104], ['What it does', 0], ['Works in', 140], ['Change', 178]]));
+    return root.child(v_flex().id('shortcuts-results').flex_1().min_h(0).overflow_y_scrollbar().role('list')
+      .children(results.slice(0, this.limit).map((row, index) => this.renderRow(t, row, index, narrow)))
+      .when(rest > 0, (e) => e.child(h_flex().p(8).child(button(t, 'shortcuts-more', `Show ${Math.min(rest, pageSize)} more (${rest} left)`,
+        (cx) => { this.limit += pageSize; cx.notify(); }))))
+      .when(results.length === 0, (e) => e.child(muted(t, 'No matching shortcuts.').p(8))));
   }
-}
-
-/** The lines a change removes and adds, for the preview. */
-function lineChanges(before, after) {
-  const old = (before ?? '').split('\n').filter(Boolean);
-  const next = after.split('\n').filter(Boolean);
-  return [...old.filter((line) => !next.includes(line)).map((line) => `- ${line}`), ...next.filter((line) => !old.includes(line)).map((line) => `+ ${line}`)];
 }

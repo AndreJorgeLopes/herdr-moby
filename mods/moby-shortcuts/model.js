@@ -1,6 +1,8 @@
 import { chordId, decodeSend, formatChord, parseChord } from './chords.js';
 
-const custom = {
+export const runPrefix = 'my-tabs.run-';
+
+const named = {
   'better-sidebar.next-agent': ['Next agent (sidebar order)', 'Show the next agent in the Orca sidebar order.'],
   'better-sidebar.prev-agent': ['Previous agent (sidebar order)', 'Show the previous agent in the Orca sidebar order.'],
   'better-sidebar.next-space': ['Next space (sidebar order)', 'Show the next space in the Orca sidebar order.'],
@@ -42,13 +44,20 @@ function shortAbout(about) {
   return `${text.trim()}.`;
 }
 
-/** `catalog` is a Map of app command name to its `commands()` entry. */
-export function describe(action, catalog) {
-  if (action === 'terminal') return { action, title: 'Pass to terminal program', description: 'The app does nothing. The terminal program gets this key.' };
+/**
+ * Plain words for a keys.json action. `catalog` maps app command names to their
+ * `commands()` entry, `customs` maps custom command ids to their definitions.
+ */
+export function describe(action, catalog, customs = new Map()) {
+  if (action === 'terminal') return { action, title: 'Give the key to the terminal program', description: 'Herdr does nothing with this key.' };
   if (action.startsWith('send:')) {
     const text = action.slice(5);
     const { keys, meaning } = decodeSend(text);
-    return { action: `send:${JSON.stringify(text).slice(1, -1)}`, sends: keys, title: keys ? `Send ${keys}` : 'Type text', description: meaning };
+    return { action: `send:${JSON.stringify(text).slice(1, -1)}`, sends: keys, title: keys ? `Send ${keys} to the terminal` : 'Type text', description: meaning };
+  }
+  if (action.startsWith(runPrefix)) {
+    const custom = customs.get(action.slice(runPrefix.length));
+    return { action, custom: action.slice(runPrefix.length), title: custom?.title ?? action, description: custom?.description ?? 'The command file is missing.' };
   }
   let name, argument, display;
   let binding = action;
@@ -66,7 +75,7 @@ export function describe(action, catalog) {
     argument = colon < 0 ? undefined : display.slice(colon + 1);
   }
   const value = typeof argument === 'string' || typeof argument === 'number' ? String(argument) : undefined;
-  const known = Object.hasOwn(custom, name) ? custom[name] : null;
+  const known = Object.hasOwn(named, name) ? named[name] : null;
   const about = catalog.get(name)?.about;
   return {
     action: display,
@@ -75,84 +84,132 @@ export function describe(action, catalog) {
   };
 }
 
-export function focusContexts(bindings) {
-  return ['app', 'terminal', ...new Set(bindings.flatMap(({ section }) => section.startsWith('mod:') && section.length > 4 ? [section] : []))];
-}
-
 // The one binding the app adds itself. keys.json cannot change it.
 export const lockedChord = 'ctrl-alt-shift-escape';
 export const isLocked = (key, action) => action === 'app.reset' && chordId(key) === lockedChord;
 
-export function herdrRows(bindings, commands, layout, focus) {
-  const catalog = new Map(commands.map((command) => [command.name, command]));
-  const winners = new Map();
-  const rows = [];
-  for (const { section: scope, keys: key, action } of bindings) {
-    let priority = 0, status;
-    if (scope === 'global') priority = 1;
-    else if (scope.startsWith('layout:') && scope.length > 7) {
-      if (!layout) status = 'Layout unknown';
-      else if (scope === `layout:${layout}`) priority = 2;
-      else status = 'Inactive layout';
-    } else if (scope === 'terminal') {
-      if (focus === 'terminal') priority = 3;
-      else status = 'Terminal focus';
-    } else if (scope.startsWith('mod:') && scope.length > 4) {
-      if (focus === scope) priority = 3;
-      else status = 'Mod focus';
-    } else status = 'Unknown scope';
+/**
+ * One row per keybind: the same binding in several layouts is one row. Each row says
+ * where the key works in the shown `layout`. `disabled` holds the keybinds turned off,
+ * which keys.json stores as "terminal".
+ */
+export function herdrRows(bindings, catalog, layout, { customs = new Map(), disabled = [], variants = [] } = {}) {
+  const groups = new Map();
+  for (const { section, keys: key, action } of bindings) {
     const id = chordId(key);
-    rows.push({ source: 'Herdr', ...describe(action, catalog), raw: action, scope, key, chords: [key], priority, status, id, locked: isLocked(key, action) });
-    if (priority > 0) {
-      const winner = winners.get(id);
-      if (!winner || priority > winner.priority) winners.set(id, { scope, priority, tied: false });
-      else if (priority === winner.priority) winner.tied = true;
+    const off = action === 'terminal' && disabled.find((entry) => chordId(entry.key) === id && entry.sections.includes(section));
+    const raw = off ? off.action : action;
+    const kind = section.startsWith('layout:') ? 'layout' : section;
+    const group = JSON.stringify([id, raw, kind, Boolean(off)]);
+    let row = groups.get(group);
+    if (!row) {
+      groups.set(group, row = { source: 'Herdr', ...describe(raw, catalog, customs), raw, key, id, kind, chords: [key], sections: [],
+        off: Boolean(off), locked: isLocked(key, raw) });
+    }
+    row.sections.push(section);
+  }
+  const rows = [...groups.values()];
+  const own = `layout:${layout}`;
+  const winner = (id, kinds) => {
+    for (const kind of kinds) {
+      const found = rows.find((row) => row.id === id && !row.off && (kind === 'layout' ? row.sections.includes(own) : row.kind === kind));
+      if (found) return found;
+    }
+    return null;
+  };
+  for (const row of rows) {
+    row.layouts = layoutText(row, variants);
+    row.here = row.kind !== 'layout' || row.sections.includes(own);
+    row.note = '';
+    if (row.off) row.works = 'Off';
+    else if (row.kind === 'terminal' || row.raw === 'terminal') row.works = 'Terminal only';
+    else if (row.kind.startsWith('mod:')) row.works = `Only in the ${row.kind.slice(4)} view`;
+    else if (!row.here) {
+      row.works = 'Not in your layout';
+    } else {
+      const above = row.kind === 'global' ? winner(row.id, ['layout']) : null;
+      const inTerminal = winner(row.id, ['terminal']);
+      if (above) {
+        row.works = 'Not in your layout';
+        row.note = `Your layout uses ${formatChord(row.key)} for: ${above.title}.`;
+        row.here = false;
+      } else if (inTerminal) {
+        row.works = 'App only';
+        row.note = `In a terminal, this key does: ${inTerminal.title}.`;
+      } else row.works = 'App and terminal';
     }
   }
-  const unresolvedLayoutKeys = !layout ? new Set(rows.filter((row) => row.status === 'Layout unknown').map((row) => row.id)) : null;
-  for (const row of rows) {
-    if (row.status) continue;
-    const winner = winners.get(row.id);
-    if (winner.priority > row.priority) {
-      row.status = 'Shadowed';
-      row.blockedBy = winner.scope;
-    } else if (row.priority === 1 && unresolvedLayoutKeys?.has(row.id)) row.status = 'Context unknown';
-    else row.status = winner.tied ? 'Same-scope conflict' : 'Effective';
+  return rows.sort((a, b) => b.here - a.here || a.title.localeCompare(b.title) || a.key.localeCompare(b.key));
+}
+
+function layoutText(row, variants) {
+  if (row.kind === 'global') return 'Every layout';
+  if (row.kind !== 'layout') return '';
+  const names = row.sections.map((section) => section.slice(7));
+  if (variants.length > 1 && variants.every((name) => names.includes(name))) {
+    const others = names.filter((name) => !variants.includes(name));
+    return others.length ? `Orca layouts, ${others.join(', ')}` : 'Orca layouts';
   }
-  return rows.sort((a, b) => b.priority - a.priority || a.key.localeCompare(b.key));
+  return names.join(', ');
+}
+
+/** The action a keys.json value runs, without its argument object. */
+function boundName(action) {
+  if (!action.startsWith('{')) return action;
+  try {
+    const value = JSON.parse(action);
+    return value.args?.name ? `${value.command}:${value.args.name}` : value.command;
+  } catch {
+    return action;
+  }
 }
 
 /**
- * Custom commands that exist in code but have no keys.json binding, from their real
- * registrations: mod nextCommand() handlers, palette entries and launcher scripts.
+ * Everything that can have a keybind and has none: app commands, mod commands, palette
+ * entries and custom commands. A custom command for OMP gets its own OMP row.
  */
-export function customRows(registry, bindings, layout) {
-  if (!registry) return [];
-  const bound = new Set(bindings.map(({ action }) => {
-    if (action.startsWith('{')) {
-      try { const value = JSON.parse(action); return value.args?.name ? `${value.command}:${value.args.name}` : value.command; } catch { return action; }
-    }
-    return action;
-  }));
-  const isBound = (command) => bound.has(command) || [...bound].some((action) => action.startsWith(`${command}:`));
-  const row = (action, title, description, scope, status = 'Unbound') => (
-    { source: 'Herdr', action, raw: action, title, description, scope, key: 'Unbound', chords: [], status, priority: 0, unbound: true });
+export function unboundRows(registry, herdr, catalog) {
+  const bound = new Set(herdr.map((row) => boundName(row.raw)));
+  const taken = (name) => bound.has(name) || [...bound].some((action) => action.startsWith(`${name}:`));
+  const row = (raw, title, description, extra) => ({ source: 'Herdr', action: raw, raw, title, description, key: '', chords: [],
+    works: 'No keybind yet', layouts: '', note: '', here: true, unbound: true, ...extra });
   const rows = [];
-  for (const { command, mod, layouts } of registry.modCommands) {
-    if (isBound(command)) continue;
-    const loaded = layouts.length ? `Loaded in: ${layouts.join(', ')}.` : 'No layout loads this mod.';
-    rows.push(row(command, custom[command]?.[0] ?? commandTitle(command), `${custom[command]?.[1] ?? `Handled by mods/${mod}.`} ${loaded}`,
-      'Mod command', !layout || layouts.includes(layout) ? 'Unbound' : 'Unbound, mod not in this layout'));
+  for (const [name, command] of catalog) {
+    if (name === 'app.reset' || command.args?.some((arg) => arg.required) || taken(name)) continue;
+    const about = describe(name, catalog);
+    rows.push(row(name, about.title, about.description));
   }
-  for (const { title, command, words } of registry.palette) {
-    if (isBound(command)) continue;
-    rows.push(row(command, `Open ${title}`, `Command palette entry.${words ? ` Also found by: ${words}.` : ''}`, 'Palette command'));
+  for (const { command } of registry?.modCommands ?? []) {
+    if (command.startsWith(runPrefix) || taken(command)) continue;
+    const about = describe(command, catalog);
+    rows.push(row(command, about.title, named[command]?.[1] ?? `Handled by the ${command.split('.')[0]} mod.`));
   }
-  for (const { name, path, menus } of registry.scripts) {
-    const menu = menus.length ? ` Or right-click a tab or agent, then Fork session (${menus.join(', ')}).` : '';
-    rows.push(row(name, 'Fork OMP session into a new Herdr tab', `Custom command ${path}. Run it in a terminal.${menu} It is not OMP's app.session.fork.`, 'Custom command', 'No key binding'));
+  for (const { title, command, words } of registry?.palette ?? []) {
+    if (catalog.has(command) || taken(command)) continue;
+    rows.push(row(command, `Open ${title}`, `Command palette entry.${words ? ` Also found by: ${words}.` : ''}`));
+  }
+  for (const custom of registry?.commands ?? []) {
+    const action = `${runPrefix}${custom.id}`;
+    if (custom.apps.includes('herdr') && !taken(action)) rows.push(row(action, custom.title, custom.description, { custom: custom.id }));
   }
   return rows;
+}
+
+/** OMP rows for the custom commands that run inside OMP. */
+export function customOmpRows(registry) {
+  return (registry?.commands ?? []).filter((custom) => custom.apps.includes('omp')).map((custom) => {
+    const chords = custom.ompKey ? [custom.ompKey] : [];
+    return { source: 'OMP', action: `/${custom.id}`, custom: custom.id, title: custom.title,
+      description: `The same command inside OMP: type /${custom.id}, or give it an OMP keybind.`,
+      chords, key: custom.ompKey ?? '', works: 'Terminal (OMP)', layouts: '', note: '', here: true, unbound: !chords.length };
+  });
+}
+
+/** An OMP key never arrives when Herdr binds the same chord in the terminal. */
+export function herdrTakes(chord, herdr) {
+  const id = chordId(chord);
+  return herdr.find((row) => row.id === id && row.here && !row.off && !row.unbound && row.raw !== 'terminal'
+    && (row.works === 'App and terminal' || row.kind === 'terminal')) ?? null;
 }
 
 const aliases = [
@@ -188,7 +245,7 @@ function score(rows, terms, fuzzy) {
   for (const row of rows) {
     const keys = row.chords.flatMap((chord) => [chord, formatChord(chord)]);
     const primary = words(`${keys.join(' ')} ${row.title} ${row.action}`);
-    const secondary = words(`${row.description} ${row.scope} ${row.status} ${row.source}`);
+    const secondary = words(`${row.description} ${row.works} ${row.layouts} ${row.source}`);
     let total = 0;
     for (const term of terms) {
       let best = 0;
