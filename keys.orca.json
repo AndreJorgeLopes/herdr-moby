@@ -1,7 +1,6 @@
 {
   "cmd-shift-e": "mod.open:automations",
-  "cmd-shift-i": "mod.open:issues",
-  "cmd-shift-g": "mod.open:gitlab",
+  "cmd-shift-i": "mod.open:moby-issues",
   "cmd-shift-a": "layout.toggle:agents",
   "cmd-shift-b": "better-sidebar.toggle-panel",
   "cmd-alt-]": "better-sidebar.next-space",
