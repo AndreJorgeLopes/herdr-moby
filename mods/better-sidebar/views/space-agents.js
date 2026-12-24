@@ -201,13 +201,12 @@ export class SpaceAgents {
         rowMenu(a, a.space);
       })
       .when(Boolean(pic), (el) => el.child(pic))
-      .when(unread().includes(a.address), (el) => el.child(div().flex_none().size(5).rounded(3).bg(t.blocked)))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(idle ? t.muted : t.foreground).child(this.name(a)))
       .when(subs.length > 0, (el) => el.child(this.foldButton(a, subs, t)))
       .when(Boolean(when), (el) => el.child(div().flex_none().text_size(TEXT.caption).text_color(t.dim).child(duration(this.now - when))))
-      // Unread reads in both places: a dot by the name, and the same dot in the status column.
-      .when(unread().includes(a.address), (el) => el.child(div().flex_none().size(5).rounded(3).bg(t.blocked)))
-      .child(statusMark(t, this.shownStatus(a, subs)));
+      // One mark, in the status slot: unread takes the place of the state it would have shown.
+      .when(unread().includes(a.address), (el) => el.child(div().flex_none().size(7).rounded(4).bg(t.blocked)))
+      .when(!unread().includes(a.address), (el) => el.child(statusMark(t, this.shownStatus(a, subs))));
   }
 
   // An agent's own status, or "blocked" when one of its folded sub-agents needs you.

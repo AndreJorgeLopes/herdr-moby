@@ -73,36 +73,40 @@ function rememberClosed(id) {
   const c = s?.tabs.find((x) => x.id === id);
   if (!s || !c) return;
   const row = panes().find((p) => p.tab === id);
-  const session = terminals().find((k) => k.address === row?.terminal)?.labels?.["herdr.session"] ?? "";
+  const term = terminals().find((k) => k.address === row?.terminal);
+  const session = term?.labels?.["herdr.session"] ?? "";
+  // The program it ran comes first: resuming a session with no saved turn is a hard error.
+  const argv = Array.isArray(term?.argv) ? term.argv : null;
   const rest = closedTabs().filter((x) => !(x.space === s.id && x.name === c.name && x.session === session));
-  setShared("zz.closed-tabs", [...rest, { space: s.id, name: c.name, folder: row?.cwd || s.folder, session }].slice(-12));
+  setShared("zz.closed-tabs", [...rest, { space: s.id, name: c.name, folder: row?.cwd || s.folder, session, argv }].slice(-12));
 }
 
-// Back to the last closed tab of this space; an agent session resumes instead of a bare shell.
+// Back to the last closed tab of this space, as the program it was.
 function reopenLast() {
   const s = spaces().find((x) => x.active);
   const list = closedTabs().filter((x) => x.space === s?.id);
   const last = list[list.length - 1];
   if (!last) return;
   setShared("zz.closed-tabs", closedTabs().filter((x) => x !== last));
-  const argv = last.session ? ["omp", "--resume", last.session] : undefined;
+  const argv = last.argv?.length ? last.argv : last.session ? ["omp", "--resume", last.session] : undefined;
   run("tab.new", { name: last.name, space: last.space, folder: last.folder, ...(argv ? { argv } : {}) });
 }
 
-// Which tab was shown before this one, so a detour costs one click.
-const focusHistory = () => shared("zz.focus-history") ?? [];
+// Back and forward: a pointer into the list keeps both directions, not just the last hop.
+const nav = () => shared("zz.focus-nav") ?? { list: [], at: -1 };
 function rememberFocus(id) {
   if (!id) return;
-  const h = focusHistory();
-  if (h[h.length - 1] === id) return;
-  setShared("zz.focus-history", [...h.filter((x) => x !== id), id].slice(-40));
+  const s = nav();
+  if (s.list?.[s.at] === id) return;
+  const list = [...(s.list ?? []).slice(0, s.at + 1).filter((x) => x !== id), id].slice(-40);
+  setShared("zz.focus-nav", { list, at: list.length - 1 });
 }
 function stepFocus(dir) {
-  const h = focusHistory();
-  const cur = focused()?.tab;
-  const at = h.lastIndexOf(cur);
-  const next = h[at < 0 ? h.length - 1 : at + dir];
-  if (next && next !== cur) run("tab.select", { id: next });
+  const s = nav();
+  const at = (s.at ?? -1) + dir;
+  if (at < 0 || at >= (s.list?.length ?? 0)) return;
+  setShared("zz.focus-nav", { list: s.list, at });
+  run("tab.select", { id: s.list[at] });
 }
 
 // Closing the last tab of a worktree space removes the worktree instead (the dialog checks first).
@@ -159,6 +163,21 @@ export default class Tabs extends View {
     };
     cx.timer.every(3600000, putAwayOld);
     this.panels = JSON.parse(localStorage.getItem("panels") ?? "{}");
+    // A rename input is made here, not in render: InputState.new needs a live host call,
+    // which render cannot make. That is what used to throw on every rename.
+    const p0 = props();
+    if (p0?.rename) {
+      const lead = panes().find((x) => x.tab === p0.rename && x.program?.agent) ?? panes().find((x) => x.tab === p0.rename);
+      const seed = p0.seed ?? sessionTitle(lead?.title);
+      this.input = InputState.new({ value: seed });
+      if (seed) this.input.set_selected_range({ start: 0, end: seed.length });
+      this.input.on("change", (_e, cx) => cx.notify());
+      this.input.on("submit", () => {
+        run("tab.rename", { id: p0.rename, name: this.input.value() });
+        closeOverlay(p0.overlay);
+      });
+      this.input.focus();
+    }
     // "close-tab[:id]" / "close-pane[:id]" from cmd-w, cmd-shift-w (layout:orca-* keys) and my-menu's tab Close.
     // Only the keys send no id, so only they ask first; menu and button clicks close at once.
     cx.spawn(async (cx) => {
@@ -208,20 +227,6 @@ export default class Tabs extends View {
     const t = theme() && tintTheme();
     const p = props();
     if (p?.rename) {
-      // Opened from a menu: the seed is worked out here, so every place renames the same way.
-      const lead = panes().find((x) => x.tab === p.rename && x.program?.agent) ?? panes().find((x) => x.tab === p.rename);
-      const seed = p.seed ?? sessionTitle(lead?.title);
-      if (!this.input || this.inputFor !== p.rename) {
-        this.inputFor = p.rename;
-        this.input = InputState.new({ value: seed });
-        this.input.set_selected_range({ start: 0, end: seed.length });
-        this.input.on("change", (_e, cx) => cx.notify());
-        this.input.on("submit", () => {
-          run("tab.rename", { id: p.rename, name: this.input.value() });
-          closeOverlay(p.overlay);
-        });
-        this.input.focus();
-      }
       return div().px(10).py(9).child(
         Input.new(this.input).h(30).px(8).rounded(6).bg(t.background).text_color(t.foreground).text_size(12.8),
       );
@@ -258,6 +263,9 @@ export default class Tabs extends View {
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
           this.pressed = i;
+          // Opening a session reads it: the dot goes away with the visit.
+          const list = shared("bs.unread") ?? [];
+          if (lead?.terminal && list.includes(lead.terminal)) setShared("bs.unread", list.filter((x) => x !== lead.terminal));
           if (e.click_count === 2) openOverlay({ mod: "my-tabs", kind: "popup", width: 340, height: 64, props: { rename: c.id, seed: sessionTitle(live) } });
         })
         .on_mouse_up("left", () => {
