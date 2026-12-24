@@ -37,7 +37,7 @@ function sessionBase(tg) {
     ["Rename", "zz.rename", { tab }],
     ["Fork session", "zz.fork", { pane: tg.pane }],
     // A submenu: moving is a choice of space, not a list that crowds the menu.
-    ["Move to space…", "zz.submenu", { title: "Move to space", items: spaces()
+    ["Move to space… (beta)", "zz.submenu", { title: "Move to space", items: spaces()
       .filter((s) => s.id !== tg.space)
       .map((s) => [s.name, "zz.move-space", { tab, space: tg.space, target: s.id }]) }],
     [(address && unread().includes(address) ? "Mark as read" : "Mark as unread"), "zz.toggle-unread", { address, tab }],
