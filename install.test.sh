@@ -62,7 +62,7 @@ done
 jq -e 'any(.palette[]; .title == "Shortcuts" and .command == "mod.open" and .args.name == "moby-shortcuts")' \
   "$panels_home/mods/moby-shortcuts/mod.json" >/dev/null || fail "The installed Shortcuts panel has no palette entry"
 # Import the installed model and run its OMP reader, not the files in the checkout.
-node --test "$panels_home/mods/moby-shortcuts/"{model,omp}.test.mjs
+node --test "$panels_home/mods/moby-shortcuts/"{edit,model,omp}.test.mjs
 HERDR_APP_HOME="$panels_home" HERDR_AUTOMATIONS_UPDATE=1 bash "$repo/install.sh" --panels-only
 echo 'PASS: panel-only install preserves unrelated mods and skips the Automations CLI'
 

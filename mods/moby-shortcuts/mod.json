@@ -1,6 +1,6 @@
 {
   "place": "none",
   "title": "Shortcuts",
-  "overlay": { "kind": "dialog", "width": 780, "height": 580 },
-  "palette": [{ "title": "Shortcuts", "command": "mod.open", "args": { "name": "moby-shortcuts" }, "words": "keys keybindings hotkeys help Herdr OMP" }]
+  "overlay": { "kind": "dialog", "width": 920, "height": 640 },
+  "palette": [{ "title": "Shortcuts", "command": "mod.open", "args": { "name": "moby-shortcuts" }, "words": "keys keybindings hotkeys help Herdr OMP extensions edit" }]
 }

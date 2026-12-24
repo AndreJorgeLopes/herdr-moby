@@ -76,21 +76,41 @@ herdr-app do layout.switch '{"name":"orca-c"}'
 
 Open **Shortcuts** in the Orca sidebar or the Herdr command palette. The installer adds no
 key for this panel, so it does not take a key from an existing action or terminal program.
-The panel never changes a binding or runs an action from the list.
+The panel never runs an action from the list. It changes a binding only after you preview the
+change and select **Save**.
 
-**Herdr app** shows the keys and command descriptions reported by Herdr. Search by key,
-action, description, or scope. For example, `next session` finds the next-agent binding.
-Select **Focus** to compare app, terminal, and reported mod binding scopes in the current
-layout. **Effective** is the winner among reported bindings for that focus. It does not
-account for keys handled inside mods or by the system. Other layouts stay visible but inactive.
+**All shortcuts** is one list for Herdr and OMP. Each row has a source label. Search by key
+(`cmd-]`, `⌘]`, `ctrl w`), action, or words. Exact and prefix matches come first. Typo matching
+runs only when they find nothing. A `send:` binding shows the key it types (`Send ⌃W`). The
+text says "Usually" where the terminal program decides the meaning.
 
-**OMP program** is a separate reference. It shows OMP 19.8.14 defaults and reads local
-`keybindings.yml` remaps (or `keybindings.yaml`, then `keybindings.json`) with Bun if Bun is
-available to Herdr. A named profile inherits the default profile's bindings and replaces
-them one action at a time. Select a local profile to inspect; the overlay cannot determine
-the profile or key handlers of a running terminal program. Use `/hotkeys` in that OMP session
-for its built-in reference. OMP does not provide an external list of extension keys. The Speak
-extension's two documented chords are marked as a reference, not as detected bindings.
+- **Herdr rows** come from the app. Select **Focus** to compare app, terminal, and mod scopes
+  in the current layout. **Effective** is the configured winner. It does not account for keys
+  handled inside mods or by the system.
+- **Custom commands** with no key are marked **Unbound**: mod command handlers, command palette
+  entries, and `omp-fork`. They come from the mod files, not from a fixed list.
+- **OMP rows** are the OMP 19.8.14 defaults plus the local `keybindings.yml` remaps of the
+  selected profile. They are not read from a running session. `app.session.fork` is OMP's own
+  fork, not `omp-fork`.
+
+**OMP extensions** lists the keys and commands that the selected profile's extension and hook
+files register, with reserved and conflicting keys marked. Plugin and `--extension` files are
+not read. Change an extension key in its source file.
+
+### Change a binding
+
+Use **Add binding**, or **Edit**, **Delete**, or **Bind** on a row. **Preview change** shows the
+exact file lines, other holders of the chord, and what applies after a removal. **Save** is
+refused when the file changed since the preview. Each save keeps a `.bak-<time>` copy.
+
+- **Herdr** writes `keys.json`. Scopes: one layout, all Orca layouts (the shipped ones and
+  local layouts that use `sidebar-nav` and `my-tabs`), global, terminal, or a mod. An all-Orca
+  change leaves a layout alone when it has its own binding there. Herdr applies the file at once.
+  Herdr does not restore a shipped default that you delete. `install.sh` adds the default panel
+  keys back to Orca layouts.
+- **OMP** writes one action in the profile's `keybindings.yml` and keeps comments and other
+  lines. A profile with a `PROFILE-FROZEN.md` file is never written. Named profiles inherit the
+  default profile. A running OMP session keeps its old keys until you restart it.
 
 ## Install
 
