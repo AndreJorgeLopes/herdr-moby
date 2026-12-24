@@ -23,6 +23,23 @@ source of truth and `install.sh` copies the files in.
 | Unread | A red dot marks a row or tab you marked unread until you open it. The app has no read flag; the list lives in `shared("bs.unread")`. |
 | Drag | Tab and space reorder work; the grabbing cursor appears only while a drag is in flight. |
 | Quotas | `better-changes` is now installed and `better-config` opens from `cmd-alt-,`. |
+| Filter | An input above the agent rows filters by session title, space, program or address. |
+| Styles | Three visual directions, one per layout: `orca-a` dense ledger, `orca-b` soft plates, `orca-c` color rail. A layout sets `props: { style: "A" }` on its `better-sidebar` and `my-tabs` nodes; without it, `shared("ui.style")` decides. |
+| Session label | The omp hook `~/.omp/agent/hooks/pre/herdr-session-label.js` writes `herdr.session=<id>` on the terminal, so Fork resumes that exact session. |
+
+## The three styles
+
+| Layout | Rows | Tabs |
+|---|---|---|
+| `orca-a` | 24 px, no radius, 3 px state rail on the left edge | flat, 2 px accent under the active tab |
+| `orca-b` | 30 px, radius 10, glyph in a tinted tile | pill, accent border on the active tab |
+| `orca-c` | 26 px, radius 4, the focused row is tinted | compact, tinted background |
+
+```sh
+herdr-app do layout.switch '{"name":"orca-a"}'
+herdr-app do layout.switch '{"name":"orca-b"}'
+herdr-app do layout.switch '{"name":"orca-c"}'
+```
 | Automations | The `automations` panel ships with the fork, and `install.sh` installs the `herdr-automations` CLI it shells out to (pinned version, checksum verified). The panel used to open with "cannot find ... herdr-automations". |
 | Panel keys | `cmd-shift-e` opens Automations, `cmd-shift-i` opens Issues, both layout-scoped to orca. |
 

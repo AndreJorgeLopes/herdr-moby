@@ -116,10 +116,16 @@ const settledIn = (space) => (spaces().find((s) => s.id === space)?.tabs ?? []).
 const unread = () => shared("bs.unread") ?? [];
 const isUnread = (tab) => unread().includes(panes().find((p) => p.tab === tab)?.terminal);
 
+// The session id the omp hook wrote on the terminal, so the fork is this session, not the newest one.
+const sessionOf = (terminal) =>
+  terminals().find((t) => t.address === terminal)?.labels?.["herdr.session"] ?? "";
+
 // omp-fork opens a copy of a session in its own tab, in the session's folder and profile.
 const fork = (pane) => {
-  const cwd = panes().find((p) => p.pane === pane)?.cwd;
-  void exec("omp-fork", [], cwd ? { cwd } : {});
+  const row = panes().find((p) => p.pane === pane);
+  const cwd = row?.cwd;
+  const id = sessionOf(row?.terminal);
+  void exec("omp-fork", id ? [id] : [], cwd ? { cwd } : {});
 };
 
 // Beta: open the same terminal in the next space, then close this tab.

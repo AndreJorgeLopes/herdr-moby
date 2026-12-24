@@ -48,6 +48,13 @@ const faced = (name) => {
   return f ? `${f} ${name}` : name;
 };
 
+// One visual direction per layout, set on this mod's node as `props: { style: "B" }`.
+const STYLE_ORDER = ["A", "B", "C"];
+const tabStyle = () => {
+  const s = props()?.style ?? shared("ui.style") ?? "A";
+  return STYLE_ORDER.includes(s) ? s : "A";
+};
+
 // Whether a space is a linked git worktree (as the menu mod tells), from its first terminal's folder.
 async function isWorktree(s) {
   const tabs = new Set(s.tabs.map((c) => c.id));
@@ -190,9 +197,16 @@ export default class Tabs extends View {
       const telling = !c.named && Boolean(program?.agent) && Boolean(live) && !/@|^[~\/]/.test(live);
       const name = faced(telling ? live : c.named ? c.name : program?.name ?? "Terminal");
       const unread = (shared("bs.unread") ?? []).includes(lead?.terminal);
-      return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
+      const st = tabStyle();
+      const h = st === "A" ? 27 : st === "B" ? 28 : 26;
+      const r = st === "A" ? 0 : st === "B" ? 14 : 4;
+      return h_flex().id(`tab-${c.id}`).h(h).px(st === "A" ? 8 : 10).gap(7).rounded(r).items_center().flex_none().text_size(12.8)
         .when(this.pressed !== null, (el) => el.cursor_grabbing())
-        .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
+        .border(1)
+        .border_color(st === "B" && c.active ? t.accent : c.active ? t.border : t.chrome)
+        // A: a flat tab with the accent under it. C: the space's own hue behind it.
+        .bg(st === "C" ? (c.active ? t.selected : t.chrome) : c.active ? t.raised : t.chrome)
+        .text_color(c.active ? t.foreground : t.muted)
         .hover(s => s.bg(t.hover))
         .on_mouse_down("left", (e, cx) => {
           cx.stop_propagation();
@@ -210,7 +224,9 @@ export default class Tabs extends View {
         .when(unread, el => el.child(div().size(6).rounded(3).flex_none().bg(t.blocked)))
         .when(c.status === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
         .when(c.status === "blocked" || c.status === "done", el => el.child(div().size(6).rounded(3).bg(t[c.status])))
-        .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); closeTab(c.id, cx); }).child(svg("mods/pane/close.svg").size(12))));
+        .when(c.active, el => el.child(div().id(`close-${c.id}`).text_color(t.dim).on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); closeTab(c.id, cx); }).child(svg("mods/pane/close.svg").size(12))))
+        // A: the accent sits under the tab, as a 2 px border.
+        .when(st === "A", el => el.border_b(2).border_color(c.active ? t.accent : t.chrome));
     };
     const root = layout(), sidebar = find(root, "sidebar"), w = window();
     railToHidden(sidebar);

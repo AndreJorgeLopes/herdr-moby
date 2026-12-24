@@ -3,7 +3,7 @@
 // A viewed done agent stays in Done until left.
 
 import { div, image, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import {
   agents,
   terminals,
@@ -21,6 +21,7 @@ import {
 } from "herdr";
 import { findNode, hasSpacesView } from "./find-node.js";
 import { faced, sessionTitle } from "./faces.js";
+import { rowShape, statusHue, spaceHue } from "./style.js";
 import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption } from "./ui.js";
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
@@ -429,6 +430,7 @@ export class Agents {
       .text_size(TEXT.body)
       .when(!view.collapsed, (el) => el.child(this.heading(view.sort, t)))
       .when(view.list.length === 0 && !view.collapsed, (el) => el.child(this.emptyMessage(t)))
+      .when(!view.collapsed, (el) => el.child(this.searchBox(t)))
       .child(
         v_flex()
           .id("ag-list")
@@ -442,6 +444,26 @@ export class Agents {
       .when(view.collapsed, (el) => el.child(this.expandRow(t)));
   }
 
+  // A filter over the rows: an omp session title is long, and a name is often all a person knows.
+  searchBox(t) {
+    if (!this.query) {
+      this.query = InputState.new({ value: String(shared("bs.query") ?? "") });
+      this.query.on("change", (_e, cx) => {
+        setShared("bs.query", this.query.value());
+        cx.notify();
+      });
+    }
+    return div().px(8).pb(4).child(
+      Input.new(this.query)
+        .h(26)
+        .px(7)
+        .rounded(6)
+        .bg(t.background)
+        .text_color(t.foreground)
+        .text_size(TEXT.caption),
+    );
+  }
+
   // ── What to show ──────────────────────────────────────────────────────────
 
   // Everything one render needs: the agents in order, in their groups.
@@ -449,7 +471,12 @@ export class Agents {
     const sort = sortOf();
     const all = terminals();
     const now = Date.now();
-    const listedAgents = agents().filter((a) => fresh(a, now));
+    const query = String(shared("bs.query") ?? "").trim().toLowerCase();
+    const label = agentLabel();
+    const hit = (a) =>
+      !query ||
+      [label(a), a.space_name, a.program?.name, a.address].some((x) => String(x ?? "").toLowerCase().includes(query));
+    const listedAgents = agents().filter((a) => fresh(a, now) && hit(a));
     this.listed = new Map(listedAgents.map((a) => [a.address, a.status]));
     this.paneOf = new Map(listedAgents.map((a) => [a.address, a.pane]));
     this.track(listedAgents, now);
@@ -467,7 +494,6 @@ export class Agents {
     const pinned = this.pins.map((p) => ordered.find((a) => a.address === p)).filter(Boolean);
     const unpinned = ordered.filter((a) => !this.pins.includes(a.address));
 
-    const label = agentLabel();
     const groupOf = grouping(sort.id, label);
     const rest = groupOf ? gatherGroups(unpinned, groupOf, sort.id) : unpinned;
     const list = [...pinned, ...rest];
@@ -632,14 +658,19 @@ export class Agents {
     const when = this.since(a);
     // An agent on another machine (`vps/t7`) says which.
     const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+    const st = styleName();
+    const shape = rowShape(st);
     return h_flex()
       .id(`ag-${a.address}`)
-      .px(8)
-      .h(30)
+      .px(shape.px)
+      .h(shape.h)
       .flex_none()
-      .rounded(8)
+      .rounded(shape.r)
       .items_center()
-      .gap(9)
+      .gap(shape.gap)
+      // Rail: a colour on the left edge says the state without a badge.
+      .when(st === "A", (el) => el.child(div().w(3).flex_none().rounded(2).h(shape.h - 8).bg(statusHue(t, a.status))))
+      .when(st === "C", (el) => el.bg(t.selected))
       .when(a.focused, (el) => el.bg(t.selected))
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -665,7 +696,13 @@ export class Agents {
           },
         });
       })
-      .when(Boolean(pic), (el) => el.child(this.agentIcon(a, pic, subs)))
+      .when(Boolean(pic), (el) =>
+        el.child(
+          st === "B"
+            ? div().size(22).flex_none().rounded(6).items_center().justify_center().bg(t.hover).child(this.agentIcon(a, pic, subs))
+            : this.agentIcon(a, pic, subs),
+        ),
+      )
       .when(unread().includes(a.address), (el) => el.child(div().flex_none().size(6).rounded(3).bg(t.blocked)))
       .child(this.agentName(a, view, t))
       .when(Boolean(machine), (el) =>
