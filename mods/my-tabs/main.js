@@ -50,12 +50,8 @@ const faced = (name) => {
 
 // One visual direction per layout, set on this mod's node as `props: { style: "B" }`.
 const STYLE_ORDER = ["A", "B1", "B2", "B3", "C"];
-const PALETTE = {
-  B1: { accent: "#5ac8fa", background: "#0f151b", raised: "#1a222b", border: "#2b3a46", chrome: "#111922" },
-  B2: { accent: "#f0b429", background: "#171310", raised: "#241d17", border: "#3d3227", chrome: "#1d1815" },
-  B3: { accent: "#a78bfa", background: "#0a0a0d", raised: "#141419", border: "#35353f", chrome: "#0d0d11" },
-};
-const tintTheme = () => ({ ...theme(), ...(PALETTE[tabStyle()] ?? {}) });
+// The layout theme owns colour; the tab mod only shapes the strip.
+const tintTheme = () => theme();
 const tabStyle = () => {
   const s = props()?.style ?? shared("ui.style") ?? "A";
   return STYLE_ORDER.includes(s) ? s : "A";

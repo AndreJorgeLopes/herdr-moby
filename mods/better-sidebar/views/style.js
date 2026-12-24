@@ -31,17 +31,10 @@ export function rowShape(st) {
       : { h: 26, r: 4, px: 8, gap: 7 };
 }
 
-// A palette that actually differs per variant: B1 cool slate, B2 warm sand, B3 violet on
-// near-black. Without this, a style only moved pixels and never changed a colour.
-const PALETTE = {
-  B1: { accent: "#5ac8fa", background: "#0f151b", raised: "#1a222b", border: "#2b3a46", chrome: "#111922" },
-  B2: { accent: "#f0b429", background: "#171310", raised: "#241d17", border: "#3d3227", chrome: "#1d1815" },
-  B3: { accent: "#a78bfa", background: "#0a0a0d", raised: "#141419", border: "#35353f", chrome: "#0d0d11" },
-};
-
-export function tint(t, st) {
-  const p = PALETTE[st];
-  return p ? { ...t, ...p } : t;
+export function tint(t) {
+  // The layout theme owns colour. A second palette here masked every theme change,
+  // which is why a recolour used to look like two changed borders.
+  return t;
 }
 
 export function statusHue(t, status) {
