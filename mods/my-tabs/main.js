@@ -49,7 +49,13 @@ const faced = (name) => {
 };
 
 // One visual direction per layout, set on this mod's node as `props: { style: "B" }`.
-const STYLE_ORDER = ["A", "B", "C"];
+const STYLE_ORDER = ["A", "B1", "B2", "B3", "C"];
+const PALETTE = {
+  B1: { accent: "#5ac8fa", background: "#0f151b", raised: "#1a222b", border: "#2b3a46", chrome: "#111922" },
+  B2: { accent: "#f0b429", background: "#171310", raised: "#241d17", border: "#3d3227", chrome: "#1d1815" },
+  B3: { accent: "#a78bfa", background: "#0a0a0d", raised: "#141419", border: "#35353f", chrome: "#0d0d11" },
+};
+const tintTheme = () => ({ ...theme(), ...(PALETTE[tabStyle()] ?? {}) });
 const tabStyle = () => {
   const s = props()?.style ?? shared("ui.style") ?? "A";
   return STYLE_ORDER.includes(s) ? s : "A";
@@ -163,7 +169,7 @@ export default class Tabs extends View {
   }
 
   render() {
-    const t = theme();
+    const t = theme() && tintTheme();
     const p = props();
     if (p?.rename) {
       const seed = p.seed ?? "";
@@ -198,12 +204,14 @@ export default class Tabs extends View {
       const name = faced(telling ? live : c.named ? c.name : program?.name ?? "Terminal");
       const unread = (shared("bs.unread") ?? []).includes(lead?.terminal);
       const st = tabStyle();
-      const h = st === "A" ? 27 : st === "B" ? 28 : 26;
-      const r = st === "A" ? 0 : st === "B" ? 14 : 4;
+      const fam = st[0];
+      const h = fam === "A" ? 27 : fam === "B" ? 28 : 26;
+      const r = fam === "A" ? 0 : fam === "B" ? 14 : 4;
       return h_flex().id(`tab-${c.id}`).h(h).px(st === "A" ? 8 : 10).gap(7).rounded(r).items_center().flex_none().text_size(12.8)
+        .cursor_grab()
         .when(this.pressed !== null, (el) => el.cursor_grabbing())
         .border(1)
-        .border_color(st === "B" && c.active ? t.accent : c.active ? t.border : t.chrome)
+        .border_color(fam === "B" && c.active ? t.accent : c.active ? t.border : t.chrome)
         // A: a flat tab with the accent under it. C: the space's own hue behind it.
         .bg(st === "C" ? (c.active ? t.selected : t.chrome) : c.active ? t.raised : t.chrome)
         .text_color(c.active ? t.foreground : t.muted)
