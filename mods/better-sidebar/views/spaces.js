@@ -35,9 +35,10 @@ import { ORDER_KEY } from "./space-nav.js";
 import { readGroups, groupTint, isFolded, setFold, toggleFold, fileUnder, newGroupWith, openNameDialog, openProjectPicker, openGroupMenu } from "./groups.js";
 import { Input, InputState } from "gpui-base";
 import { faced } from "./faces.js";
+import { tint, matches, styleName } from "./style.js";
 
 // Created once at load: input state cannot be built during render.
-const SPACE_QUERY = InputState.new({ value: "" });
+const SPACE_QUERY = InputState.new({ placeholder: "Search spaces, projects, sessions", value: "" });
 SPACE_QUERY.on("change", () => setShared("bs.space-query", SPACE_QUERY.value()));
 
 const CARD_DELAY_MS = 450;
@@ -540,12 +541,19 @@ export class Spaces {
     return this.sized(el, key);
   }
 
-  // A spaces filter: a long list is read by name, not by scrolling.
+  // A spaces filter: a space is found by its own name, its project, or by a session inside
+  // it, so "trip wide" finds the space that holds that tab.
   searched(rows) {
-    const q = String(shared("bs.space-query") ?? "").trim().toLowerCase();
-    if (!q) return rows;
+    const q = shared("bs.space-query") ?? "";
+    if (!String(q).trim()) return rows;
     return rows.filter((r) =>
-      [r.w.name, r.g?.name, r.g?.repo, r.w.machine].some((x) => String(x ?? "").toLowerCase().includes(q)),
+      matches(q, [
+        r.w.name,
+        r.g?.name,
+        r.g?.repo,
+        r.w.machine,
+        ...(r.w.tabs ?? []).flatMap((c) => [c.name, c.title]),
+      ]),
     );
   }
 
@@ -1527,7 +1535,7 @@ export class Spaces {
   }
 
   render() {
-    const t = theme();
+    const t = tint(theme(), styleName());
     const collapsed = (this.width ?? findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
     this.agents.refresh();
     const rows = this.grouped(t, collapsed);
