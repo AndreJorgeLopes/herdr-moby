@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const { herdrRows, searchShortcuts, focusContexts } = await import('./model.js');
+const { herdrRows, customRows, searchShortcuts, focusContexts } = await import('./model.js');
+const { decodeSend } = await import('./chords.js');
+const { ompRows } = await import('./omp.js');
 const bindings = [
   { section: 'global', keys: 'cmd-]', action: 'agent.next' },
   { section: 'layout:orca', keys: 'cmd-]', action: 'better-sidebar.next-agent' },
@@ -60,4 +62,51 @@ test('finds next agent by session synonym or transposed letters and ranks the wi
   assert.equal(searchShortcuts(rows, 'resize sidebar')[0]?.action, 'layout.resize {"id":"sidebar","px":200}');
   assert.equal(searchShortcuts(rows, 'cmd+]')[0]?.key, 'cmd-]');
   assert.deepEqual(searchShortcuts(rows, 'billing report'), []);
+});
+
+const registry = {
+  modCommands: [{ command: 'better-sidebar.new-group', mod: 'better-sidebar', layouts: ['orca'] },
+    { command: 'better-sidebar.next-agent', mod: 'better-sidebar', layouts: ['orca'] }],
+  palette: [{ title: 'Shortcuts', command: 'mod.open:moby-shortcuts', words: 'keys' }],
+  scripts: [{ name: 'omp-fork', path: '~/.local/bin/omp-fork', menus: ['my-menu'] }],
+};
+
+test('search for fork finds the fork commands and not "Make a space … for keys"', () => {
+  const spaceNew = { name: 'space.new', args: [{ name: 'name' }],
+    about: 'Make a space: its name (default: none), the folder, optionally an agent; the machine for keys and clicks, work and form.' };
+  const herdr = herdrRows([{ section: 'global', keys: 'cmd-n', action: 'space.new' }], [spaceNew], 'orca', 'app');
+  const rows = [...herdr, ...customRows(registry, [], 'orca'), ...ompRows(null)];
+  const found = searchShortcuts(rows, 'fork').map((row) => [row.source, row.action]);
+  assert.deepEqual(found.slice(0, 2), [['Herdr', 'omp-fork'], ['OMP', 'app.session.fork']]);
+  assert.equal(found.some(([, action]) => action === 'space.new'), false);
+  const builtIn = searchShortcuts(rows, 'fork').find((row) => row.action === 'app.session.fork');
+  assert.equal(builtIn.key, 'Unbound');
+  assert.match(builtIn.description, /not the custom omp-fork/);
+});
+
+test('lists only unbound custom commands, labelled from their registrations', () => {
+  const rows = customRows(registry, [{ section: 'layout:orca', keys: 'cmd-]', action: 'better-sidebar.next-agent' }], 'main');
+  assert.deepEqual(rows.map((row) => [row.action, row.key, row.status]), [
+    ['better-sidebar.new-group', 'Unbound', 'Unbound, mod not in this layout'],
+    ['mod.open:moby-shortcuts', 'Unbound', 'Unbound'],
+    ['omp-fork', 'Unbound', 'No key binding'],
+  ]);
+});
+
+test('decodes sends and keeps an honest label for unknown sequences', () => {
+  const decoded = (text) => decodeSend(text).keys;
+  assert.equal(decoded('\u0017'), '⌃W');
+  assert.equal(decoded('\u001bb'), '⌥B');
+  assert.equal(decoded('\u001b[1;5D'), '⌃←');
+  assert.equal(decoded('\u001b[13;2u'), '⇧↩');
+  assert.equal(decoded('\u001b[200~'), 'Esc [200~');
+  assert.equal(decoded('git status'), null);
+  assert.match(decodeSend('\u0015').meaning, /^Usually/);
+
+  const rows = herdrRows([{ section: 'terminal', keys: 'alt-backspace', action: 'send:\u0017' }], [], 'orca', 'terminal');
+  assert.equal(rows[0].title, 'Send ⌃W');
+  assert.equal(rows[0].action, 'send:\\u0017');
+  for (const query of ['ctrl w', '⌃W', 'delete previous word', 'alt backspace', '⌥⌫']) {
+    assert.equal(searchShortcuts(rows, query).length, 1, query);
+  }
 });

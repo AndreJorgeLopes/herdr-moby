@@ -1,7 +1,8 @@
+import { chordId } from './chords.js';
 import { defaults } from './omp-reference.js';
 
-// OMP migrates legacy IDs before it merges files. The panel never writes them back.
-const legacy = new Map(Object.entries({
+// OMP migrates legacy IDs before it merges files. A save replaces a legacy line with the current ID.
+export const legacy = new Map(Object.entries({
   interrupt: 'app.interrupt', clear: 'app.clear', exit: 'app.exit', suspend: 'app.suspend',
   displayReset: 'app.display.reset', cycleThinkingLevel: 'app.thinking.cycle',
   cycleModelForward: 'app.model.cycleForward', cycleModelBackward: 'app.model.cycleBackward',
@@ -25,6 +26,10 @@ for (const id of ['up', 'down', 'pageUp', 'pageDown', 'confirm', 'cancel']) {
 
 const yielding = new Map([['app.message.followUp', 'Ctrl+Q'], ['app.message.dequeue', 'Shift+Up']]);
 const keysOf = (key) => Array.isArray(key) ? key : [key];
+const notes = { 'app.session.fork': "OMP's built-in session fork. It is not the custom omp-fork command." };
+// OMP never binds an extension shortcut on these (extensions.md, "Constraints and pitfalls").
+const reserved = new Set(['ctrl+c', 'ctrl+d', 'ctrl+z', 'ctrl+k', 'ctrl+p', 'ctrl+l', 'ctrl+o', 'ctrl+t', 'ctrl+g', 'ctrl+q',
+  'alt+m', 'shift+tab', 'shift+ctrl+p', 'alt+enter', 'escape', 'enter'].map(chordId));
 
 function ompScope(action) {
   if (action.startsWith('app.transcript.')) return 'Fullscreen transcript';
@@ -57,20 +62,46 @@ export function ompRows(snapshot) {
       else if (!snapshot?.platform) base += ', Cmd+V (macOS), Alt+V (Windows)';
     }
     if (!remap && yields && claims.has(yields.toLowerCase())) base = base.split(', ').filter((key) => key !== yields).join(', ');
-    return {
-      action, description, scope: ompScope(action),
-      key: (remap ? remap.chords.join(', ') : base) || 'Unbound',
-      status: remap ? (remap.chords.length ? `${remap.source} remap` : `Disabled by ${remap.source.toLowerCase()}`)
+    return ompRow(action, description, ompScope(action), remap ? remap.chords : base ? base.split(', ') : [],
+      remap ? (remap.chords.length ? `${remap.source} remap` : `Disabled by ${remap.source.toLowerCase()}`)
         : snapshot ? 'Built-in default' : 'Default reference',
-      source: remap?.path,
-    };
+      notes[action] ?? '', remap?.path);
   });
   for (const [action, { chords, path }] of remaps) {
-    if (!Object.hasOwn(defaults, action)) rows.push({ action, key: chords.join(', ') || 'Unbound',
-      description: 'Found in a remap file. This reference cannot confirm that OMP uses it.',
-      scope: 'Unverified', status: 'Action not in reference', source: path });
+    if (!Object.hasOwn(defaults, action)) rows.push(ompRow(action, action, 'Unverified', chords, 'Action not in reference',
+      'Found in a remap file. This reference cannot confirm that OMP uses it.', path));
   }
-  rows.push({ action: '/speak', key: 'Ctrl+Alt+S, Alt+S', scope: 'OMP extension', status: 'Documented local extension',
-    description: 'Read the last reply aloud, pause, resume, or stop. Requires the local Speak extension. Alt+S is also assigned to folding asides.' });
   return rows;
+}
+
+function ompRow(action, title, scope, chords, status, description, path) {
+  return { source: 'OMP', action, title, description, scope, chords, key: chords.join(', ') || 'Unbound', status, path,
+    unbound: chords.length === 0 };
+}
+
+/** Shortcuts and commands registered by the profile's extension files. */
+export function extensionRows(snapshot, rows) {
+  const files = snapshot?.extensions ?? [];
+  const holders = new Map();
+  for (const { file, shortcuts } of files) {
+    for (const { chord } of shortcuts) holders.set(chordId(chord), [...(holders.get(chordId(chord)) ?? []), file]);
+  }
+  const statusOf = (chord, file) => {
+    const id = chordId(chord);
+    if (reserved.has(id)) return 'Reserved by OMP, not bound';
+    const others = holders.get(id).filter((holder) => holder !== file);
+    if (others.length) return `Also in ${others.join(', ')}; only the last one loaded is bound`;
+    const actions = rows.filter((row) => row.chords.some((value) => chordId(value) === id));
+    const app = actions.find((row) => row.action.startsWith('app.'));
+    if (app) return `Also ${app.action}; the OMP action usually takes the key first`;
+    if (actions.length) return `Replaces ${actions[0].action} in text fields`;
+    return 'Registered';
+  };
+  return files.map(({ file, path, shortcuts, commands }) => ({
+    file, path,
+    entries: [
+      ...shortcuts.map(({ chord, description }) => ({ kind: 'Key', name: chord, chord, description, status: statusOf(chord, file) })),
+      ...commands.map(({ name, description }) => ({ kind: 'Command', name: `/${name}`, description, status: 'No key binding' })),
+    ],
+  }));
 }
