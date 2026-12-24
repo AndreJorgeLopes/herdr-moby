@@ -552,7 +552,8 @@ export class Spaces {
       matches(q, [
         r.w.name,
         r.g?.name,
-        r.g?.repo,
+        // The repo key is a [machine, path] pair; only its folder name is a name to search.
+        String(r.g?.repo ?? "").split(",").pop()?.replace(/["\]]/g, "").split("/").filter(Boolean).pop(),
         r.w.machine,
         ...(r.w.tabs ?? []).flatMap((c) => [c.name, c.title]),
       ]),
