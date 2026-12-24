@@ -6,6 +6,7 @@ import { agents, terminals, focused, spaces, run, shared, setShared, openOverlay
 import { TEXT, Icon } from "./ui.js";
 import { RANK, kidStatus, duration, icon, agentLabel, statusMark, fresh, unread, markRead } from "./agents.js";
 import { faced } from "./faces.js";
+import { matches } from "./style.js";
 
 // The same right-click menu the Agents panel opens, so a row behaves the same in both places.
 function rowMenu(a, space) {
@@ -123,7 +124,11 @@ export class SpaceAgents {
 
   // The rows under a space; `indent` lines them up with the space's name.
   rows(spaceId, t, indent) {
-    return (this.view.bySpace.get(spaceId) ?? []).flatMap((a) => {
+    // While the spaces box holds a query, a space shows only the sessions that match it.
+    const q = shared("bs.space-query") ?? "";
+    const keep = (a) =>
+      matches(q, [this.name(a), this.label(a), a.title, a.program?.name, a.cwd, a.address]);
+    return (this.view.bySpace.get(spaceId) ?? []).filter(keep).flatMap((a) => {
       const subs = subTree(this.view.all, a.address);
       const row = this.agentRow(a, subs, t, indent);
       if (this.folded.has(a.address)) return [row];

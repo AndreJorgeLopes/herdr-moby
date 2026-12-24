@@ -4,6 +4,7 @@ import { div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
   spaces,
+  agents,
   machines,
   panes,
   run,
@@ -36,6 +37,7 @@ import { readGroups, groupTint, isFolded, setFold, toggleFold, fileUnder, newGro
 import { Input, InputState } from "gpui-base";
 import { faced } from "./faces.js";
 import { tint, matches, styleName } from "./style.js";
+import { statusMark } from "./agents.js";
 
 // Created once at load: input state cannot be built during render.
 const SPACE_QUERY = InputState.new({ placeholder: "Search spaces, projects, sessions", value: "" });
@@ -1179,7 +1181,18 @@ export class Spaces {
   }
 
   // A repo's row folds its worktrees and agents together; other rows fold their agents.
+  // The loudest state inside a space: blocked, then working, then done, then nothing.
+  spaceState(w) {
+    const mine = agents().filter((a) => a.space === w.id);
+    if (mine.some((a) => a.status === "blocked")) return "blocked";
+    if (mine.some((a) => a.status === "working")) return "working";
+    if (mine.some((a) => a.status === "done")) return "done";
+    return null;
+  }
+
   agentsHidden(w, g) {
+    // A search opens every space it kept, and closing the box restores what was folded.
+    if (String(shared("bs.space-query") ?? "").trim()) return false;
     return this.isMain(g) && this.worktreeCount[g.repo] ? this.reposFolded.has(g.repo) : this.agentsFolded.has(w.id);
   }
 
@@ -1418,8 +1431,12 @@ export class Spaces {
       .child(
         div().flex_1().min_w(0).truncate().tooltip(w.name).text_color(t.foreground).child(shownName(w, g)),
       )
+      // A space wears the state of the worst session inside it, so a folded space still
+      // says that something there needs you.
+      .when(Boolean(this.spaceState(w)), (el) => el.child(statusMark(t, this.spaceState(w))))
       .when(!tree && Boolean(g) && !g.linked, (el) => el.child(this.repoButtons(w, g, t)))
-      .when((Boolean(tree) || !this.isMain(g)) && this.hasAgents(w, g) && (this.hovering === w.id || this.agentsHidden(w, g)), (el) =>
+      // Always drawn, so a space folds with one click instead of a hover-and-hunt.
+      .when((Boolean(tree) || !this.isMain(g)) && this.hasAgents(w, g), (el) =>
         el.child(this.foldAgentsButton(w, g, t)),
       );
   }
