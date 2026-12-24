@@ -33,7 +33,12 @@ import { noteOf, openNote } from "./notes.js";
 import { SpaceAgents, inlineAgents, setInlineAgents } from "./space-agents.js";
 import { ORDER_KEY } from "./space-nav.js";
 import { readGroups, groupTint, isFolded, setFold, toggleFold, fileUnder, newGroupWith, openNameDialog, openProjectPicker, openGroupMenu } from "./groups.js";
+import { Input, InputState } from "gpui-base";
 import { faced } from "./faces.js";
+
+// Created once at load: input state cannot be built during render.
+const SPACE_QUERY = InputState.new({ value: "" });
+SPACE_QUERY.on("change", () => setShared("bs.space-query", SPACE_QUERY.value()));
 
 const CARD_DELAY_MS = 450;
 const CARD_CLOSE_MS = 250;
@@ -535,8 +540,23 @@ export class Spaces {
     return this.sized(el, key);
   }
 
+  // A spaces filter: a long list is read by name, not by scrolling.
+  searched(rows) {
+    const q = String(shared("bs.space-query") ?? "").trim().toLowerCase();
+    if (!q) return rows;
+    return rows.filter((r) =>
+      [r.w.name, r.g?.name, r.g?.repo, r.w.machine].some((x) => String(x ?? "").toLowerCase().includes(q)),
+    );
+  }
+
+  searchBox(t) {
+    return div().px(8).pb(4).child(
+      Input.new(SPACE_QUERY).h(26).px(7).rounded(6).border(1).border_color(t.border).bg(t.raised).text_color(t.foreground).text_size(TEXT.caption),
+    );
+  }
+
   grouped(t, collapsed) {
-    const rows = this.ordered();
+    const rows = this.searched(this.ordered());
     this.owners = [];
     const draw = (r) => this.own(collapsed ? this.compact(r, t) : this.row(r, t), this.rowIds(r));
     const drawAll = (rs, m) => (collapsed ? rs.map(draw) : this.groupedRows(rs, t, m));
@@ -553,7 +573,7 @@ export class Spaces {
     }
     return [null, ...remote].flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
-      const folded = this.folded.has(m);
+      const folded = shared("bs.space-query") ? false : this.folded.has(m);
       const ids = mine.flatMap((r) => this.rowIds(r));
       const head = this.own(this.machineHeader(m, t, collapsed, ids), folded ? ids : []);
       const hint = this.dragging && this.blocked === m && !collapsed ? [this.own(this.blockedHint(m, t), [])] : [];
@@ -1342,7 +1362,8 @@ export class Spaces {
   // Press to select or start a drag; spaces only move within their machine.
   withDragging(row, w, i) {
     return row
-      .when(this.pressed === i, (el) => el.cursor_grabbing())
+      .cursor_grab()
+      .when(this.pressed !== null, (el) => el.cursor_grabbing())
       .on_mouse_down("left", () => {
         this.pressed = i;
         this.over = i;
@@ -1564,6 +1585,7 @@ export class Spaces {
               ),
           ),
       )
+      .when(!collapsed, (el) => el.child(this.searchBox(t)))
       .child(
         v_flex()
           .flex_1()

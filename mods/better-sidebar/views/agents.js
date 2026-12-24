@@ -21,6 +21,10 @@ import {
 } from "herdr";
 import { findNode, hasSpacesView } from "./find-node.js";
 import { faced, sessionTitle } from "./faces.js";
+
+// Created once at load: input state cannot be built during render.
+const AGENT_QUERY = InputState.new({ value: "" });
+AGENT_QUERY.on("change", () => setShared("bs.query", AGENT_QUERY.value()));
 import { rowShape, statusHue, spaceHue } from "./style.js";
 import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption } from "./ui.js";
 
@@ -446,19 +450,14 @@ export class Agents {
 
   // A filter over the rows: an omp session title is long, and a name is often all a person knows.
   searchBox(t) {
-    if (!this.query) {
-      this.query = InputState.new({ value: String(shared("bs.query") ?? "") });
-      this.query.on("change", (_e, cx) => {
-        setShared("bs.query", this.query.value());
-        cx.notify();
-      });
-    }
     return div().px(8).pb(4).child(
-      Input.new(this.query)
+      Input.new(AGENT_QUERY)
         .h(26)
         .px(7)
         .rounded(6)
-        .bg(t.background)
+        .border(1)
+        .border_color(t.border)
+        .bg(t.raised)
         .text_color(t.foreground)
         .text_size(TEXT.caption),
     );
