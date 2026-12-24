@@ -1,5 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, Input, InputState } from "gpui-base";
+import { runCommand } from "./run-command.js";
 import { spaces, panes, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, exec, focused, nextCommand, terminals } from "herdr";
 
 function find(node, id) {
@@ -200,7 +201,8 @@ export default class Tabs extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const c = await nextCommand();
-        if (c === "close-tab" || c.startsWith("close-tab:")) closeTab(c.slice("close-tab:".length), cx, c === "close-tab");
+        if (c.startsWith("run-")) void runCommand(c.slice("run-".length));
+        else if (c === "close-tab" || c.startsWith("close-tab:")) closeTab(c.slice("close-tab:".length), cx, c === "close-tab");
         else if (c === "close-pane" || c.startsWith("close-pane:")) closePane(c.slice("close-pane:".length), cx, c === "close-pane");
         else if (c.startsWith("rename-tab:")) {
           const id = c.slice("rename-tab:".length);

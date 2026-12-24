@@ -1,0 +1,7 @@
+{
+  "title": "Fork this OMP session into a new tab",
+  "description": "Runs omp-fork on the focused OMP session. The copy opens in a new Herdr tab and the original stays. This is not OMP's built-in session fork.",
+  "argv": ["omp-fork", "{session}"],
+  "show": "background",
+  "apps": ["herdr", "omp"]
+}

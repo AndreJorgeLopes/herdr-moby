@@ -29,7 +29,7 @@ for command in hc gh glab curl; do
 done
 
 fail() { echo "$*" >&2; exit 1; }
-orca_layouts=(orca orca-a orca-b orca-b1 orca-b2 orca-b3 orca-c)
+orca_layouts=(orca orca-a orca-b orca-c orca-moby)
 check_orca_defaults() {
   local name
   for name in "${orca_layouts[@]}"; do
@@ -62,7 +62,8 @@ done
 jq -e 'any(.palette[]; .title == "Shortcuts" and .command == "mod.open" and .args.name == "moby-shortcuts")' \
   "$panels_home/mods/moby-shortcuts/mod.json" >/dev/null || fail "The installed Shortcuts panel has no palette entry"
 # Import the installed model and run its OMP reader, not the files in the checkout.
-node --test "$panels_home/mods/moby-shortcuts/"{edit,model,omp}.test.mjs
+cmp "$repo/mods/my-tabs/commands.js" "$panels_home/mods/my-tabs/commands.js" || fail "Panel-only install missed the command plan"
+node --test "$panels_home/mods/moby-shortcuts/"{edit,model,omp}.test.mjs "$repo/mods/my-tabs/commands.test.mjs"
 HERDR_APP_HOME="$panels_home" HERDR_AUTOMATIONS_UPDATE=1 bash "$repo/install.sh" --panels-only
 echo 'PASS: panel-only install preserves unrelated mods and skips the Automations CLI'
 
@@ -77,7 +78,7 @@ cp "$stage/local.json" "$HERDR_APP_HOME/layouts/orca.json"
 cp "$stage/local.json" "$HERDR_APP_HOME/layouts/orca-a.json"
 printf '%s\n' '{"id":"local","type":"block","content":{"mod":"sidebar-nav"}}' > "$stage/personal.json"
 cp "$stage/personal.json" "$HERDR_APP_HOME/layouts/personal.json"
-cp "$repo/layouts/orca-b.json" "$HERDR_APP_HOME/layouts/orca-b1.json"
+cp "$repo/layouts/orca-b.json" "$HERDR_APP_HOME/layouts/orca-moby.json"
 cp "$repo/layouts/orca-b.json" "$HERDR_APP_HOME/layouts/personal-moby.json"
 printf '%s\n' 'saved click state' > "$HERDR_APP_HOME/layouts/.state/orca.json"
 cat > "$stage/original-keys.json" <<'JSON'
@@ -87,7 +88,7 @@ cat > "$stage/original-keys.json" <<'JSON'
   "layout:personal": { "cmd-shift-g": "mod.open:gitlab" },
   "layout:orca": { "cmd-shift-g": "mod.open:gitlab", "cmd-shift-i": "mod.open:issues", "cmd-w": "pane.close", "cmd-k": "space.new" },
   "layout:orca-b": { "cmd-shift-g": "tab.new", "cmd-shift-a": "agent.focus", "cmd-shift-e": "space.next", "cmd-shift-i": "pane.split" },
-  "layout:orca-b1": { "cmd-shift-g": "mod.open:gitlab", "cmd-shift-a": "agent.focus" },
+  "layout:orca-moby": { "cmd-shift-g": "mod.open:gitlab", "cmd-shift-a": "agent.focus" },
   "layout:orca-c": { "cmd-shift-g": "mod.open:gitlab", "cmd-shift-e": null, "cmd-shift-i": "" },
   "layout:personal-moby": { "cmd-shift-i": "tab.new", "cmd-w": "pane.close", "alt-cmd-[": "agent.next", "cmd-alt-k": { "command": "mod.open", "args": { "name": "moby-shortcuts" } } }
 }
@@ -102,13 +103,13 @@ jq -e --slurpfile original "$stage/original-keys.json" --slurpfile defaults "$re
   and .["layout:orca"] == ($defaults + {"cmd-w": "pane.close", "cmd-k": "space.new"})
   and .["layout:orca"]["cmd-shift-i"] == "mod.open:moby-issues"
   and .["layout:orca-b"] == ($defaults + $original[0]["layout:orca-b"])
-  and .["layout:orca-b1"] == ($defaults + {"cmd-shift-a": "agent.focus"})
+  and .["layout:orca-moby"] == ($defaults + {"cmd-shift-a": "agent.focus"})
   and .["layout:orca-c"] == $defaults
   and .["layout:personal-moby"] == (($defaults | del(.["cmd-alt-["])) + $original[0]["layout:personal-moby"])
   and .["layout:orca-a"]["cmd-shift-i"] == "mod.open:moby-issues"
-  and .["layout:orca-b1"]["cmd-]"] == "better-sidebar.next-agent"
+  and .["layout:orca-moby"]["cmd-]"] == "better-sidebar.next-agent"
   and (."layout:orca-a" | has("cmd-w") or has("cmd-shift-e") | not)
-  and (."layout:orca-b1" | has("cmd-w") or has("cmd-shift-e") | not)
+  and (."layout:orca-moby" | has("cmd-w") or has("cmd-shift-e") | not)
   and (."layout:personal-moby" | has("cmd-shift-e") | not)
 ' "$HERDR_APP_HOME/keys.json" >/dev/null || fail "Upgrade changed or kept the wrong keys"
 [ ! -L "$HERDR_APP_HOME/mods/forge-window/LICENSE" ] || fail "Upgrade kept a linked license"
@@ -117,7 +118,7 @@ cmp "$HERDR_APP_HOME/mods/forge-window/LICENSE" "$repo/vendor/forge.LICENSE"
 cmp "$stage/local.json" "$HERDR_APP_HOME/layouts/orca.json"
 cmp "$stage/local.json" "$HERDR_APP_HOME/layouts/orca-a.json"
 cmp "$stage/personal.json" "$HERDR_APP_HOME/layouts/personal.json"
-cmp "$repo/layouts/orca-b.json" "$HERDR_APP_HOME/layouts/orca-b1.json"
+cmp "$repo/layouts/orca-b.json" "$HERDR_APP_HOME/layouts/orca-moby.json"
 cmp "$repo/layouts/orca-b.json" "$HERDR_APP_HOME/layouts/personal-moby.json"
 test "$(cat "$HERDR_APP_HOME/layouts/.state/orca.json")" = 'saved click state'
 test "$(cat "$HERDR_APP_HOME/mods/local-mod/note")" = 'local mod'
@@ -134,10 +135,16 @@ cmp "$stage/original-keys.json" "$1"
 echo 'PASS: upgrade preserves custom settings and is idempotent'
 
 export HERDR_APP_HOME="$stage/fresh"
-mkdir -p "$HERDR_APP_HOME/mods"
+mkdir -p "$HERDR_APP_HOME/mods" "$HOME/.omp/agent"
+printf '%s\n' '{"title":"Mine","command":"true"}' > "$stage/mine.json"
+mkdir -p "$stage/shortcuts/commands"
+cp "$stage/mine.json" "$stage/shortcuts/commands/omp-fork.json"
 bash "$repo/install.sh"
 check_orca_defaults
-jq -e 'keys == ["layout:orca", "layout:orca-a", "layout:orca-b", "layout:orca-b1", "layout:orca-b2", "layout:orca-b3", "layout:orca-c"]' \
+cmp "$stage/mine.json" "$stage/shortcuts/commands/omp-fork.json" || fail "Install replaced a command file of the person"
+cmp "$repo/shortcuts/AGENTS.md" "$stage/shortcuts/AGENTS.md"
+cmp "$repo/mods/my-tabs/commands.js" "$HOME/.omp/agent/extensions/shortcuts-commands/commands.js"
+jq -e 'keys == ["layout:orca", "layout:orca-a", "layout:orca-b", "layout:orca-c", "layout:orca-moby"]' \
   "$HERDR_APP_HOME/keys.json" >/dev/null || fail "Fresh install wrote keys outside the Orca layouts"
 [ -f "$HERDR_APP_HOME/mods/moby-issues/main.js" ] || fail "The Issues key has no installed launcher"
 [ ! -e "$HERDR_APP_HOME/mods/gitlab" ] || fail "Fresh install shipped the old standalone GitLab mod"
@@ -147,7 +154,7 @@ for name in forge-window forge-requests forge-milestones forge-velocity forge-ci
 done
 [ ! -e "$HERDR_APP_HOME/layouts/forge.json" ] || fail "The launcher must generate the Forge layout"
 [ ! -e "$HOME/Library/LaunchAgents" ] && [ ! -e "$HOME/.config/systemd" ] || fail "Install changed scheduler files"
-echo 'PASS: fresh install ships all seven Orca layouts and the Forge layout mods'
+echo 'PASS: fresh install ships all five Orca layouts and the Forge layout mods'
 
 export_repo="$stage/export"
 mkdir -p "$export_repo/layouts" "$export_repo/mods/forge-window"

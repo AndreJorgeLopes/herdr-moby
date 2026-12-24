@@ -25,13 +25,14 @@ for (const id of ['up', 'down', 'pageUp', 'pageDown', 'confirm', 'cancel']) {
 }
 
 const yielding = new Map([['app.message.followUp', 'Ctrl+Q'], ['app.message.dequeue', 'Shift+Up']]);
+// Plain words for the OMP part that reads the key.
 const keysOf = (key) => Array.isArray(key) ? key : [key];
 const notes = { 'app.session.fork': "OMP's built-in session fork. It is not the custom omp-fork command." };
 // OMP never binds an extension shortcut on these (extensions.md, "Constraints and pitfalls").
 const reserved = new Set(['ctrl+c', 'ctrl+d', 'ctrl+z', 'ctrl+k', 'ctrl+p', 'ctrl+l', 'ctrl+o', 'ctrl+t', 'ctrl+g', 'ctrl+q',
   'alt+m', 'shift+tab', 'shift+ctrl+p', 'alt+enter', 'escape', 'enter'].map(chordId));
 
-function ompScope(action) {
+function ompContext(action) {
   if (action.startsWith('app.transcript.')) return 'Fullscreen transcript';
   if (action.startsWith('app.tree.')) return 'Session tree';
   if (/^app\.session\.(toggle|rename|delete|pin|unpin|family)/.test(action)) return 'Resume picker';
@@ -43,13 +44,9 @@ function ompScope(action) {
 
 export function ompRows(snapshot) {
   const remaps = new Map();
-  for (const [layer, source] of [[snapshot?.inherited, 'Inherited'], [snapshot?.own, snapshot?.profile === 'default' ? 'Default-profile' : 'Profile']]) {
-    for (const [id, keys] of layer?.entries ?? []) {
-      remaps.set(legacy.get(id) ?? id, { chords: keysOf(keys), source, path: layer.path });
-    }
-  }
+  for (const [id, keys] of snapshot?.own?.entries ?? []) remaps.set(legacy.get(id) ?? id, keysOf(keys));
   const claims = new Set();
-  for (const [action, { chords }] of remaps) {
+  for (const [action, chords] of remaps) {
     if (Object.hasOwn(defaults, action)) for (const key of chords) claims.add(key.toLowerCase());
   }
   const rows = Object.entries(defaults).map(([action, [keys, description]]) => {
@@ -62,21 +59,19 @@ export function ompRows(snapshot) {
       else if (!snapshot?.platform) base += ', Cmd+V (macOS), Alt+V (Windows)';
     }
     if (!remap && yields && claims.has(yields.toLowerCase())) base = base.split(', ').filter((key) => key !== yields).join(', ');
-    return ompRow(action, description, ompScope(action), remap ? remap.chords : base ? base.split(', ') : [],
-      remap ? (remap.chords.length ? `${remap.source} remap` : `Disabled by ${remap.source.toLowerCase()}`)
-        : snapshot ? 'Built-in default' : 'Default reference',
-      notes[action] ?? '', remap?.path);
+    return ompRow(action, description, ompContext(action), remap ?? (base ? base.split(', ') : []), remap, notes[action] ?? '');
   });
-  for (const [action, { chords, path }] of remaps) {
-    if (!Object.hasOwn(defaults, action)) rows.push(ompRow(action, action, 'Unverified', chords, 'Action not in reference',
-      'Found in a remap file. This reference cannot confirm that OMP uses it.', path));
+  for (const [action, chords] of remaps) {
+    if (!Object.hasOwn(defaults, action)) rows.push(ompRow(action, action, 'Unknown', chords, chords,
+      'From your keybindings file. The reference cannot confirm that OMP uses it.'));
   }
   return rows;
 }
 
-function ompRow(action, title, scope, chords, status, description, path) {
-  return { source: 'OMP', action, title, description, scope, chords, key: chords.join(', ') || 'Unbound', status, path,
-    unbound: chords.length === 0 };
+function ompRow(action, title, context, chords, remap, description) {
+  const off = Boolean(remap) && !chords.length;
+  return { source: 'OMP', action, title, description, context, chords, key: chords.join(', '), yours: Boolean(remap), off,
+    works: off ? 'Off' : 'Terminal (OMP)', layouts: context === 'OMP program' ? '' : context, note: '', here: true, unbound: !off && !chords.length };
 }
 
 /** Shortcuts and commands registered by the profile's extension files. */
@@ -91,7 +86,7 @@ export function extensionRows(snapshot, rows) {
     if (reserved.has(id)) return 'Reserved by OMP, not bound';
     const others = holders.get(id).filter((holder) => holder !== file);
     if (others.length) return `Also in ${others.join(', ')}; only the last one loaded is bound`;
-    const actions = rows.filter((row) => row.chords.some((value) => chordId(value) === id));
+    const actions = rows.filter((row) => row.source === 'OMP' && row.chords.some((value) => chordId(value) === id));
     const app = actions.find((row) => row.action.startsWith('app.'));
     if (app) return `Also ${app.action}; the OMP action usually takes the key first`;
     if (actions.length) return `Replaces ${actions[0].action} in text fields`;

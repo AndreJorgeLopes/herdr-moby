@@ -13,7 +13,7 @@ for dir in better-sidebar my-tabs my-menu tabs-settled moby-issues; do
     "$home/mods/$dir/" "$here/mods/$dir/"
 done
 
-for name in orca orca-a orca-b orca-b1 orca-b2 orca-b3 orca-c; do
+for name in orca orca-a orca-b orca-c orca-moby; do
   source="$home/layouts/$name.json"
   if [ -f "$source" ]; then
     cp "$source" "$here/layouts/$name.json"

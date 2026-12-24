@@ -1,12 +1,12 @@
-// Real registrations of custom commands, and which layouts are Orca variants.
-// Argument: the Herdr app home.
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
+// Real registrations of commands, which layouts are Orca variants, and the custom
+// command registry. Arguments: the Herdr app home, the registry folder.
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { commandProblem, validId } from '../my-tabs/commands.js';
 
-const appHome = process.argv[2];
+const [appHome, registry] = process.argv.slice(2);
 // Kept equal to orca_layouts in install.sh.
-const shipped = ['orca', 'orca-a', 'orca-b', 'orca-b1', 'orca-b2', 'orca-b3', 'orca-c'];
+const shipped = ['orca', 'orca-a', 'orca-b', 'orca-c', 'orca-moby'];
 const warnings = [];
 const list = (dir) => {
   try { return readdirSync(dir).sort(); } catch { return []; }
@@ -42,14 +42,27 @@ function scripts(dir, found = []) {
   return found;
 }
 
+const custom = [];
+for (const file of list(join(registry, 'commands')).filter((name) => name.endsWith('.json'))) {
+  const id = file.slice(0, -5);
+  const path = join(registry, 'commands', file);
+  const definition = json(path);
+  if (!definition) continue;
+  const problem = validId(id) ? commandProblem(definition) : 'The file name must use a-z, 0-9 and "-".';
+  if (problem) warnings.push(`${path}: ${problem}`);
+  else {
+    custom.push({ id, path, title: definition.title, description: definition.description ?? '',
+      apps: definition.apps ?? ['herdr'], ompKey: definition.ompKey ?? null });
+  }
+}
+
 const mods = list(join(appHome, 'mods'));
 const modCommands = [];
 const palette = [];
-const forkMenus = [];
 for (const mod of mods) {
   const commands = new Set();
+  if (mod === 'my-tabs') for (const { id, apps } of custom) if (apps.includes('herdr')) commands.add(`run-${id}`);
   for (const text of scripts(join(appHome, 'mods', mod))) {
-    if (/\bexec\(\s*["']omp-fork["']/.test(text)) forkMenus.push(mod);
     for (const match of text.matchAll(/\(await nextCommand\(\)\)\s*===\s*["']([a-z][\w-]*)["']/g)) commands.add(match[1]);
     for (const [, variable] of text.matchAll(/(?:const|let)\s+(\w+)\s*=\s*(?:String\(\s*)?await\s+nextCommand\(\)/g)) {
       for (const match of text.matchAll(new RegExp(`\\b${variable}\\s*===\\s*["']([a-z][\\w-]*)["']`, 'g'))) commands.add(match[1]);
@@ -64,9 +77,9 @@ for (const mod of mods) {
   }
 }
 
-const fork = join(homedir(), '.local/bin/omp-fork');
+const disabled = json(join(registry, 'disabled.json'));
 console.log(JSON.stringify({
-  variants, mods, modCommands, palette,
-  scripts: existsSync(fork) ? [{ name: 'omp-fork', path: '~/.local/bin/omp-fork', menus: forkMenus }] : [],
+  variants, mods, modCommands, palette, commands: custom,
+  disabled: { herdr: disabled?.herdr ?? [], omp: disabled?.omp ?? [] },
   warnings,
 }));
