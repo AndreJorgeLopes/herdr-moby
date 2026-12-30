@@ -168,6 +168,10 @@ Warning: `install.sh` overwrites live mods. Run `export.sh` first if you edited 
 | `cmd-shift-e` | Default: open Automations in the shipped Orca layouts and their supported clones. |
 | `cmd-shift-i` | Default: open the Issues chooser in those same layouts. |
 | `cmd-shift-s` | Settle the shown tab. The tab leaves the strip and continues to run. |
+| `ctrl-alt-e` / `i` / `a` / `b` | Linux and Windows form of `cmd-shift-e` / `i` / `a` / `b`, where `cmd` is the Super key. |
+| `ctrl-alt-]` / `[` | Next or previous agent. |
+| `ctrl-alt-pagedown` / `pageup` | Next or previous space. |
+| `ctrl-alt-w` / `ctrl-alt-shift-w` | Close the tab or the pane. |
 | right-click a tab | rename, settle, mark read/unread, move space, new, close |
 | right-click an agent row | open, fork, mark read/unread, pin, settle, close |
 

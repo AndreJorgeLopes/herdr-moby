@@ -39,7 +39,7 @@ export class Card {
   }
 
   copy(text) {
-    exec("sh", ["-c", 'printf %s "$1" | pbcopy', "copy", text]).catch(() => null);
+    exec("sh", ["-c", 'if command -v pbcopy >/dev/null; then printf %s "$1" | pbcopy; else printf %s "$1" | wl-copy >/dev/null 2>&1; fi', "copy", text]).catch(() => null);
     notify({ title: "Link copied", body: text, timeout: 2000 });
   }
 
