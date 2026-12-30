@@ -3,16 +3,11 @@
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import {
-  spaces,
-  agents,
   machines,
-  panes,
   run,
   openOverlay,
   closeOverlay,
   hc,
-  theme,
-  shared,
   setShared,
   watchFolder,
   window,
@@ -22,7 +17,9 @@ import {
   home,
   exec,
   focused,
+  settings,
 } from "herdr";
+import { spaces, agents, panes, shared, theme } from "../host.js";
 import { PRStatusObserver, prPlaceKey, prAppearance } from "../git/pr-status.js";
 import { spaceFolder, checkoutKey, readCheckout } from "../git/checkouts.js";
 import { findRepoIcon, pickedIcon } from "../git/project-icons.js";
@@ -43,6 +40,8 @@ import { statusMark, agentLabel } from "./agents.js";
 const SPACE_QUERY = InputState.new({ placeholder: "Search spaces, projects, sessions", value: "" });
 SPACE_QUERY.on("change", () => setShared("bs.space-query", SPACE_QUERY.value()));
 
+// How far past the viewport rows are still drawn, in px.
+const OVERSCAN = 200;
 const CARD_DELAY_MS = 450;
 const CARD_CLOSE_MS = 250;
 
@@ -536,6 +535,14 @@ export class Spaces {
     }).child(el);
   }
 
+  // Takes the next `height` px of the list. Rows away from the viewport are empty boxes
+  // of that height, so a render costs what is on screen, not one row per tab.
+  place(height, draw) {
+    const top = this.cursor;
+    this.cursor += height;
+    return top + height > this.offset - OVERSCAN && top < this.offset + this.span + OVERSCAN ? draw() : div().h(height).flex_none();
+  }
+
   // A top-level list child and the spaces it holds; `sub` places rows inside a group block.
   own(el, ids, sub = null) {
     const key = `own-${this.owners.length}`;
@@ -567,6 +574,9 @@ export class Spaces {
   grouped(t, collapsed) {
     const rows = this.searched(this.ordered());
     this.owners = [];
+    this.cursor = 0;
+    // Unknown before the first layout: draw a tall screen's worth.
+    this.span = this.viewH ? this.viewH / (settings().zoom || 1) : 2000;
     const draw = (r) => this.own(collapsed ? this.compact(r, t) : this.row(r, t), this.rowIds(r));
     const drawAll = (rs, m) => (collapsed ? rs.map(draw) : this.groupedRows(rs, t, m));
     const remote = [
@@ -585,9 +595,12 @@ export class Spaces {
       const folded = shared("bs.space-query") ? false : this.folded.has(m);
       const ids = mine.flatMap((r) => this.rowIds(r));
       const head = this.own(this.machineHeader(m, t, collapsed, ids), folded ? ids : []);
+      // The header's height, with the rule above every machine but the first.
+      this.cursor += collapsed ? 26 : m === null ? 30 : 47;
       const hint = this.dragging && this.blocked === m && !collapsed ? [this.own(this.blockedHint(m, t), [])] : [];
       if (folded) return [head, ...hint];
       if (mine.length) return [head, ...hint, ...drawAll(mine, m)];
+      this.cursor += 28;
       const placeholder = this.machineLoading(m)
         ? this.loadingRow(m, t, collapsed)
         : this.newSpaceRow(m, t, collapsed);
@@ -687,18 +700,26 @@ export class Spaces {
       const ids = mine.flatMap((r) => this.rowIds(r));
       // The header and its projects share one block, tinted with the folder's color.
       const sub = folded ? null : { head: `ghead-${tag}`, rows: mine.map((r) => ({ key: `grow-${r.w.id}`, ids: this.rowIds(r) })) };
+      this.cursor += 4 + 30; // the block's top margin and its header
       out.push(this.own(v_flex().id(`group-block-${tag}`).flex_none().mt(4).rounded(9)
         .when(Boolean(tint), (el) => el.bg(tint).pb(folded ? 0 : 4))
         .child(this.sized(this.groupHeader(group, m, ids, folded, shown, t), `ghead-${tag}`))
         .when(!folded, (el) => el.child(mine.length
           ? v_flex().flex_none().pl(16).children(mine.map((r) => this.sized(this.row(r, t), `grow-${r.w.id}`)))
           : this.emptyGroupRow(group, m, t))), ids, sub));
+      if (!folded) this.cursor += (mine.length ? 0 : 26) + (tint ? 4 : 0);
     }
     const rest = units.filter((u) => !shown.some((g) => g.id === s.projects[u.key])).flatMap((u) => u.rows);
     // Loose spaces sit beside the folders; only a drag shows where to take one out.
-    if (shown.length && dragging) out.push(this.own(this.unfiledRow(m, t), []));
+    if (shown.length && dragging) {
+      out.push(this.own(this.unfiledRow(m, t), []));
+      this.cursor += 40;
+    }
     out.push(...rest.map(draw));
-    if (dragging) out.push(this.own(this.newFolderZone(m, t), []));
+    if (dragging) {
+      out.push(this.own(this.newFolderZone(m, t), []));
+      this.cursor += 48;
+    }
     return out;
   }
 
@@ -1246,11 +1267,23 @@ export class Spaces {
 
   row({ w, i, g, tree }, t) {
     const detail = this.hasDetail(w, g);
+    const height = rowHeight({ tree }) + (detail ? 20 : 0);
+    const wrap = this.place(height, () => this.spaceRow({ w, i, g, tree }, detail, height, t));
+    if (!inlineAgents() || this.agentsHidden(w, g) || !this.agents.has(w.id)) return wrap;
+    // Agents line up with the space's name: past the avatar, or past a worktree's branch icon.
+    const agentRows = this.agents.rows(w.id, t, tree ? 52 : 35, (h, draw) => this.place(h, draw));
+    this.cursor += 2;
+    return v_flex().id(`space-block-${w.id}`).flex_none().pb(2)
+      .child(wrap)
+      .children(agentRows);
+  }
+
+  spaceRow({ w, i, g, tree }, detail, height, t) {
     const row = v_flex()
       .relative()
       .id(`space-${w.id}`)
       .px(8)
-      .h(rowHeight({ tree }) + (detail ? 20 : 0))
+      .h(height)
       .flex_none()
       .justify_center()
       .rounded(8)
@@ -1263,7 +1296,7 @@ export class Spaces {
     if (this.pressed !== null && this.over === i && this.pressed !== i)
       row.child(this.dropLine(i, t));
     // The wrapper drives the hover card; the row itself handles dragging.
-    const wrap = v_flex()
+    return v_flex()
       .id(`space-wrap-${w.id}`)
       .flex_none()
       .on_mouse_move((e, cx) => {
@@ -1273,11 +1306,6 @@ export class Spaces {
       })
       .on_hover((hovered, cx) => this.hoverRow(w, g, hovered, cx))
       .child(this.withDragging(row, w, i));
-    if (!inlineAgents() || this.agentsHidden(w, g) || !this.agents.has(w.id)) return wrap;
-    // Agents line up with the space's name: past the avatar, or past a worktree's branch icon.
-    return v_flex().id(`space-block-${w.id}`).flex_none().pb(2)
-      .child(wrap)
-      .children(this.agents.rows(w.id, t, tree ? 52 : 35));
   }
 
   // ── Hover card: the row's PR, issue and ports (views/card.js) ────────────
@@ -1554,8 +1582,11 @@ export class Spaces {
     const t = tint(theme(), styleName());
     const collapsed = (this.width ?? findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
     this.agents.refresh();
-    const rows = this.grouped(t, collapsed);
+    let rows = this.grouped(t, collapsed);
+    const offset = this.offset;
     this.scrollToActive();
+    // A jump can land on rows built as empty boxes: build again where the list now is.
+    if (this.offset !== offset) rows = this.grouped(t, collapsed);
     // agent.next / agent.prev follow this list's space order, Agents panel or not.
     setAgentOrder(this.agents.order(this.navOrder()));
     return v_flex()

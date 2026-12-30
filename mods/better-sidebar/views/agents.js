@@ -5,27 +5,23 @@
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState } from "gpui-base";
 import {
-  agents,
-  terminals,
-  panes,
   focused,
-  spaces,
   run,
   theme,
-  shared,
   setShared,
   setAgentOrder,
   window,
   layout,
   openOverlay,
 } from "herdr";
+import { agents, terminals, panes, spaces, shared } from "../host.js";
 import { findNode, hasSpacesView } from "./find-node.js";
 import { faced, sessionTitle } from "./faces.js";
 
 // Created once at load: input state cannot be built during render.
 const AGENT_QUERY = InputState.new({ placeholder: "Search sessions, spaces, folders", value: "" });
 AGENT_QUERY.on("change", () => setShared("bs.query", AGENT_QUERY.value()));
-import { rowShape, statusHue, spaceHue, tint, matches } from "./style.js";
+import { rowShape, statusHue, spaceHue, tint, matches, styleName } from "./style.js";
 import { TEXT, Icon, IconButton, GroupHeader, Menu, MenuLabel, MenuOption } from "./ui.js";
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
@@ -46,9 +42,15 @@ function toggleSidebar() {
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 
 
-export function lead(tab, all = panes()) {
-  const mine = all.filter((p) => p.tab === tab.id && p.terminal);
-  return mine.find((p) => p.program?.agent) ?? mine.find((p) => p.focused) ?? mine[0];
+// Each tab's pane: the first agent, else the focused terminal, else the first one.
+export function leadPanes(all) {
+  const leads = new Map();
+  for (const p of all) {
+    if (!p.terminal) continue;
+    const current = leads.get(p.tab);
+    if (!current || (!current.program?.agent && (p.program?.agent || (!current.focused && p.focused)))) leads.set(p.tab, p);
+  }
+  return leads;
 }
 
 export function title(tab, l) {
@@ -151,10 +153,14 @@ export function icon(p, size, color) {
 
 // What a row calls an agent: its tab's title, or failing that its own.
 export function agentLabel() {
-  const tabs = spaces().flatMap((s) => s.tabs);
+  const tabs = new Map(spaces().flatMap((s) => s.tabs).map((tab) => [tab.id, tab]));
+  const leads = leadPanes(panes());
+  const labels = new Map(); // one title per tab, however many rows and filters ask
   return (a) => {
-    const tab = tabs.find((candidate) => candidate.id === a.tab);
-    return tab ? title(tab, lead(tab)) : a.title || a.program?.name || "";
+    const tab = tabs.get(a.tab);
+    if (!tab) return a.title || a.program?.name || "";
+    if (!labels.has(tab.id)) labels.set(tab.id, title(tab, leads.get(tab.id)));
+    return labels.get(tab.id);
   };
 }
 

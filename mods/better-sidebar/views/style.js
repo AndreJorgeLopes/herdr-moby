@@ -1,6 +1,7 @@
 // One visual direction per layout. A layout sets it on the node it places this mod in
 // (`props: { style: "B2" }`); `orca` has none and follows the switcher in the footer menu.
-import { props, shared } from "herdr";
+import { props } from "herdr";
+import { shared } from "../host.js";
 
 export const STYLE_ORDER = ["A", "B1", "B2", "B3", "C"];
 export const STYLE_LABEL = {

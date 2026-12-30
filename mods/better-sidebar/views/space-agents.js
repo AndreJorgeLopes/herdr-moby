@@ -2,7 +2,8 @@
 // sub-agents nested below on tree lines. Shares its look with views/agents.js.
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, focused, spaces, run, shared, setShared, openOverlay } from "herdr";
+import { focused, run, setShared, openOverlay } from "herdr";
+import { agents, terminals, spaces, shared } from "../host.js";
 import { TEXT, Icon } from "./ui.js";
 import { RANK, kidStatus, duration, icon, agentLabel, statusMark, fresh, unread, markRead } from "./agents.js";
 import { faced } from "./faces.js";
@@ -122,19 +123,20 @@ export class SpaceAgents {
     return out;
   }
 
-  // The rows under a space; `indent` lines them up with the space's name.
-  rows(spaceId, t, indent) {
+  // The rows under a space; `indent` lines them up with the space's name. `place(height, draw)`
+  // puts each one in the list.
+  rows(spaceId, t, indent, place) {
     // While the spaces box holds a query, a space shows only the sessions that match it.
     const q = shared("bs.space-query") ?? "";
     // The folder's own name, not its path: "/Users/…/dev" made every row match "dev".
     const folder = (p) => String(p ?? "").split("/").filter(Boolean).pop() ?? "";
     const keep = (a) =>
-      matches(q, [this.name(a), this.label(a), a.title, a.program?.name, folder(a.cwd), a.address]);
+      !q || matches(q, [this.name(a), this.label(a), a.title, a.program?.name, folder(a.cwd), a.address]);
     return (this.view.bySpace.get(spaceId) ?? []).filter(keep).flatMap((a) => {
       const subs = subTree(this.view.all, a.address);
-      const row = this.agentRow(a, subs, t, indent);
+      const row = place(26, () => this.agentRow(a, subs, t, indent));
       if (this.folded.has(a.address)) return [row];
-      return [row, ...subs.map((s) => this.subRow(s, t, indent + 6))];
+      return [row, ...subs.map((s) => place(24, () => this.subRow(s, t, indent + 6)))];
     });
   }
 
