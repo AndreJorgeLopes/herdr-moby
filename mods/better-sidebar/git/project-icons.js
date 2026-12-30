@@ -1,6 +1,7 @@
 // Project icons, ported from the paddock mod: its "Set icon…" pick, else the GitHub
 // owner's avatar, else a logo in the repo. Shares paddock's cache in data/paddock-icons.
-import { exec, appHome, shared, window } from "herdr";
+import { exec, appHome, window } from "herdr";
+import { shared } from "../host.js";
 import { writeFile, unlink } from "fs/promises";
 
 const DATA_DIR = "data/paddock-icons";

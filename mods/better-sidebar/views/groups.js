@@ -2,7 +2,8 @@
 // Stored in shared state; the popups here (props.view "groups") name, color, fill and delete them.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { props, theme, shared, setShared, closeOverlay, openOverlay, spaces, notify } from "herdr";
+import { props, theme, setShared, closeOverlay, openOverlay, notify } from "herdr";
+import { spaces, shared } from "../host.js";
 import { TEXT, SIZE, RADIUS, Icon } from "./ui.js";
 
 const KEY = "better-sidebar.groups";

@@ -2,6 +2,7 @@
 // one copy per block, and `view` in its props picks which part it draws.
 import { View } from "gpui-kit";
 import { props } from "herdr";
+import { framed } from "./host.js";
 import { Spaces } from "./views/spaces.js";
 import { Agents } from "./views/agents.js";
 import { Footer } from "./views/footer.js";
@@ -20,6 +21,6 @@ export default class BetterSidebar extends View {
   }
 
   render(cx) {
-    return this.part.render(cx);
+    return framed(() => this.part.render(cx));
   }
 }

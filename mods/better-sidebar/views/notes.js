@@ -4,7 +4,8 @@
 // The editor opens as a dialog with props { view: "note", space }.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
-import { props, theme, shared, setShared, spaces, openOverlay, closeOverlay } from "herdr";
+import { props, theme, setShared, openOverlay, closeOverlay } from "herdr";
+import { spaces, shared } from "../host.js";
 
 const KEY = "worktree.notes";
 const keyOf = (s) => JSON.stringify([s.machine ?? null, s.folder ?? s.id]);
