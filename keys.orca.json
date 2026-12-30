@@ -8,5 +8,15 @@
   "cmd-]": "better-sidebar.next-agent",
   "cmd-[": "better-sidebar.prev-agent",
   "cmd-w": "my-tabs.close-tab",
-  "cmd-shift-w": "my-tabs.close-pane"
+  "cmd-shift-w": "my-tabs.close-pane",
+  "ctrl-alt-e": "mod.open:automations",
+  "ctrl-alt-i": "mod.open:moby-issues",
+  "ctrl-alt-a": "layout.toggle:agents",
+  "ctrl-alt-b": "better-sidebar.toggle-panel",
+  "ctrl-alt-pagedown": "better-sidebar.next-space",
+  "ctrl-alt-pageup": "better-sidebar.prev-space",
+  "ctrl-alt-]": "better-sidebar.next-agent",
+  "ctrl-alt-[": "better-sidebar.prev-agent",
+  "ctrl-alt-w": "my-tabs.close-tab",
+  "ctrl-alt-shift-w": "my-tabs.close-pane"
 }
