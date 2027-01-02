@@ -250,7 +250,6 @@ export class Agents {
     this.folded = new Set();
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}");
-    this.pins = JSON.parse(localStorage.getItem("pins") ?? "[]");
     cx.timer.every(30000, (cx) => cx.notify());
   }
 
@@ -270,21 +269,6 @@ export class Agents {
     for (const [k, c] of Object.entries(this.changed))
       if (!listed.has(k) && now - c.at > 30 * 86400000) delete this.changed[k];
     localStorage.setItem("changed", JSON.stringify(this.changed));
-  }
-
-  setPins(pins) {
-    this.pins = pins;
-    localStorage.setItem("pins", JSON.stringify(pins));
-  }
-
-  // Drops pins of agents that ended. Only for machines the list has heard from:
-  // right after a start, or while a machine connects, its agents aren't listed yet.
-  prunePins(all) {
-    const machine = (addr) => (addr.includes("/") ? addr.split("/")[0] : "");
-    const heard = new Set(all.map((k) => machine(k.address)));
-    const live = new Set(all.filter((k) => k.state === "live").map((k) => k.address));
-    const kept = this.pins.filter((p) => !heard.has(machine(p)) || live.has(p));
-    if (kept.length !== this.pins.length) this.setPins(kept);
   }
 
   since(a) {
@@ -502,18 +486,19 @@ export class Agents {
     this.paneOf = new Map(listedAgents.map((a) => [a.address, a.pane]));
     this.track(listedAgents, now);
     this.hold(listedAgents);
-    this.prunePins(all);
     // A sub-agent with a pane shows nested under its listed parent, not twice. The rail has no nesting.
     const parentOf = new Map(all.map((k) => [k.address, k.parent]));
+    // Pinned is the terminal's own `herdr.pinned`, set by terminal.pin, so the
+    // row menu and this list read and write the same state on every client.
     const unordered = narrow()
       ? listedAgents
-      : listedAgents.filter((a) => this.pins.includes(a.address) || !this.listed.has(parentOf.get(a.address)));
+      : listedAgents.filter((a) => a.pinned || !this.listed.has(parentOf.get(a.address)));
 
     const byPriority = sort.id === "priority";
     const urgency = this.urgencies(unordered, all);
     const ordered = byPriority ? this.byUrgency(unordered, urgency) : unordered;
-    const pinned = this.pins.map((p) => ordered.find((a) => a.address === p)).filter(Boolean);
-    const unpinned = ordered.filter((a) => !this.pins.includes(a.address));
+    const pinned = ordered.filter((a) => a.pinned);
+    const unpinned = ordered.filter((a) => !a.pinned);
 
     const groupOf = grouping(sort.id, label);
     const rest = groupOf ? gatherGroups(unpinned, groupOf, sort.id) : unpinned;
@@ -709,8 +694,6 @@ export class Agents {
         openOverlay({
           mod: "my-menu",
           kind: "popup",
-          width: 220,
-          height: 260,
           props: {
             tab: "agent",
             target: { address: a.address, pane: a.pane, tab: a.tab, space: a.space, pinned: a.pinned },
@@ -743,7 +726,7 @@ export class Agents {
             .child(duration(view.now - when)),
         ),
       )
-      .child(this.status(t, a, view.byPriority && !this.pins.includes(a.address)));
+      .child(this.status(t, a, view.byPriority && !a.pinned));
   }
 
   // With sub-agents, clicking the icon folds them.
@@ -764,7 +747,7 @@ export class Agents {
   agentName(a, view, t) {
     const more = view.details.get(a.address);
     const label = view.label(a);
-    const namesSpace = view.sort.id !== "grouped" || this.pins.includes(a.address);
+    const namesSpace = view.sort.id !== "grouped" || a.pinned;
     const name = namesSpace
       ? a.space_name || label
       : (more ?? (/^\d+$/.test(label) ? a.program?.name || label : label));
@@ -813,7 +796,7 @@ export class Agents {
   }
 
   pinButton(a, t) {
-    const pinned = this.pins.includes(a.address);
+    const pinned = Boolean(a.pinned);
     return div()
       .id(`pin-${a.address}`)
       .flex_none()
@@ -825,7 +808,7 @@ export class Agents {
       .tooltip(pinned ? "Unpin" : "Pin to the top")
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        this.setPins(pinned ? this.pins.filter((p) => p !== a.address) : [...this.pins, a.address]);
+        run("terminal.pin", { terminal: a.address, pinned: !pinned });
         // The row moves away from under the pointer, and no hover-out comes.
         this.hovered = null;
         cx.notify();

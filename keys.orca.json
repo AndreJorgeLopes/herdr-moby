@@ -18,5 +18,7 @@
   "ctrl-alt-]": "better-sidebar.next-agent",
   "ctrl-alt-[": "better-sidebar.prev-agent",
   "ctrl-alt-w": "my-tabs.close-tab",
-  "ctrl-alt-shift-w": "my-tabs.close-pane"
+  "ctrl-alt-shift-w": "my-tabs.close-pane",
+  "ctrl-shift-t": "my-tabs.new-tab",
+  "ctrl-shift-n": "my-tabs.new-space"
 }

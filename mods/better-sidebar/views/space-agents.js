@@ -14,8 +14,6 @@ function rowMenu(a, space) {
   openOverlay({
     mod: "my-menu",
     kind: "popup",
-    width: 220,
-    height: 260,
     props: { tab: "agent", target: { address: a.address, pane: a.pane, tab: a.tab, space, pinned: a.pinned } },
   });
 }

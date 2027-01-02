@@ -22,6 +22,7 @@ import {
 import { spaces, agents, panes, shared, theme } from "../host.js";
 import { PRStatusObserver, prPlaceKey, prAppearance } from "../git/pr-status.js";
 import { spaceFolder, checkoutKey, readCheckout } from "../git/checkouts.js";
+import { setSpaceFolder, sessionBaseFolder } from "../space-folder.js";
 import { findRepoIcon, pickedIcon } from "../git/project-icons.js";
 import { loadSettings, duration } from "../settings.js";
 import { findNode } from "./find-node.js";
@@ -121,6 +122,8 @@ export class Spaces {
     }
     this.worktreeCount = {};
     this.worktreeIds = {}; // repo key -> its worktree spaces' ids
+    this.firstFolder = new Set(); // spaces whose first session folder is settled
+    this.savingFolder = new Set(); // spaces whose folder is being saved
     this.agents = new SpaceAgents();
     // The list scrolls itself so it can follow the active space: Herdr can't move
     // a native scroll area from code. Heights come from sized().
@@ -152,6 +155,7 @@ export class Spaces {
     // `git status` walks the whole tree, on another machine a process there:
     // only when its answer could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
+    cx.timer.every(1000, (cx) => this.captureFirstFolders(cx));
   }
 
   // Read the installed mod.json once; Herdr restarts the mod when it changes.
@@ -470,12 +474,10 @@ export class Spaces {
   }
 
   menu(w) {
-    // A popup is as tall as its items; height is only the most.
+    // No fixed size: the popup fits its rows and uses the app's default width.
     openOverlay({
       mod: "my-menu",
       kind: "popup",
-      width: 200,
-      height: 300,
       props: { tab: "space", target: { id: w.id } },
     });
   }
@@ -894,6 +896,39 @@ export class Spaces {
     this.target = null;
     this.blocked = null;
     this.dragging = false;
+  }
+
+  // The first session of a space decides its base folder: a folder other than
+  // home is saved on the space, so its later sessions start there too.
+  captureFirstFolders(cx) {
+    const ps = panes();
+    for (const s of spaces()) {
+      if (s.machine || this.firstFolder.has(s.id) || this.savingFolder.has(s.id)) continue;
+      const saved = s.folder ?? "";
+      if (saved && saved !== home()) {
+        this.firstFolder.add(s.id);
+        continue;
+      }
+      let cwd = null;
+      for (const tab of s.tabs ?? []) {
+        const p = ps.find((pane) => pane.tab === tab.id && pane.terminal && pane.cwd);
+        if (p) { cwd = p.cwd; break; }
+      }
+      if (!cwd) continue; // no session has started yet
+      this.firstFolder.add(s.id);
+      if (cwd === home() || cwd === "/" || cwd === "/tmp" || cwd.startsWith("/tmp/")) continue;
+      this.savingFolder.add(s.id);
+      cx.spawn(async () => {
+        try {
+          const folder = await sessionBaseFolder(cwd);
+          await setSpaceFolder(s, folder);
+        } catch (e) {
+          console.warn("better-sidebar: could not save the space folder", e);
+        } finally {
+          this.savingFolder.delete(s.id);
+        }
+      });
+    }
   }
 
   // A new space starts at its machine's home, never in the focused terminal's folder:

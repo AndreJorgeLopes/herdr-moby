@@ -91,8 +91,10 @@ install_keys() (
     (if $current == [] then {} else $current[0] end) |
     if type != "object" then error("keys.json must contain an object") else . end |
     ((.global // {}) | to_entries | map({key: (.key | chord), value})) as $global |
+    # These two keep the default chords of the app but run the folder rules of the layout.
+    (["ctrl-shift-t", "ctrl-shift-n"]) as $layout_first |
     ($defaults[0] | with_entries(. as $binding | (.key | chord) as $key |
-      select(all($global[]; .key != $key or (($upstream | has($binding.key)) and .value == $upstream[$binding.key])))
+      select(($layout_first | index($key)) != null or all($global[]; .key != $key or (($upstream | has($binding.key)) and .value == $upstream[$binding.key])))
     )) as $allowed |
     reduce $ARGS.positional[] as $layout (.;
       .["layout:" + $layout] |= (

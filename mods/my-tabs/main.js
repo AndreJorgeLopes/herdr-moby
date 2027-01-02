@@ -1,7 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, Input, InputState } from "gpui-base";
 import { runCommand } from "./run-command.js";
-import { spaces, panes, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, exec, focused, nextCommand, terminals } from "herdr";
+import { spaces, panes, run, openOverlay, closeOverlay, props, theme, window, shared, setShared, layout, settings, exec, focused, nextCommand, terminals, home } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -80,6 +80,19 @@ function rememberClosed(id) {
   const argv = Array.isArray(term?.argv) ? term.argv : null;
   const rest = closedTabs().filter((x) => !(x.space === s.id && x.name === c.name && x.session === session));
   setShared("zz.closed-tabs", [...rest, { space: s.id, name: c.name, folder: row?.cwd || s.folder, session, argv }].slice(-12));
+}
+
+// A new tab starts in the shown space's base folder, else this machine's home.
+function newTab() {
+  const s = spaces().find((x) => x.active);
+  const folder = s?.folder || (s?.machine ? undefined : home());
+  run("tab.new", { ...(s?.id ? { space: s.id } : {}), ...(folder ? { folder } : {}) });
+}
+
+// A new space starts in its machine's home, never in the focused terminal's folder.
+function newSpace() {
+  const m = spaces().find((x) => x.active)?.machine ?? null;
+  run("space.new", m ? { machine: m } : { machine: "", folder: home() });
 }
 
 // Back to the last closed tab of this space, as the program it was.
@@ -202,6 +215,8 @@ export default class Tabs extends View {
       for (;;) {
         const c = await nextCommand();
         if (c.startsWith("run-")) void runCommand(c.slice("run-".length));
+        else if (c === "new-tab") newTab();
+        else if (c === "new-space") newSpace();
         else if (c === "close-tab" || c.startsWith("close-tab:")) closeTab(c.slice("close-tab:".length), cx, c === "close-tab");
         else if (c === "close-pane" || c.startsWith("close-pane:")) closePane(c.slice("close-pane:".length), cx, c === "close-pane");
         else if (c.startsWith("rename-tab:")) {
@@ -296,7 +311,8 @@ export default class Tabs extends View {
           if (from !== null && from !== i) run("tab.move", { id: shown[from].id, index: space.tabs.findIndex(x => x.id === c.id) + 1 });
           else run("tab.select", { id: c.id });
         })
-        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "my-menu", kind: "popup", width: 300, props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
+        // No fixed width or height: the popup fits its rows and the app's default width.
+        .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "my-menu", kind: "popup", props: { tab: "tab", target: { id: c.id, space: space.id } } }); })
         .when(Boolean(program?.icon), el => el.child(program.tint ? svg(program.icon).size(14).text_color(t.muted) : image(program.icon).size(14)))
         .child(div().max_w(170).truncate().child(c.zoomed ? `${name} Z` : name))
         // One mark per tab: unread takes the status slot only where nothing louder is running.
