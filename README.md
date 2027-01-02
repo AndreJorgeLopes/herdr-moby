@@ -27,6 +27,9 @@ source of truth and `install.sh` copies the files in.
 | Filter | An input above the agent rows filters by session title, space, program or address. |
 | Styles | Three visual directions, one per layout: `orca-a` dense ledger, `orca-b` soft plates, `orca-c` color rail. A layout sets `props: { style: "A" }` on its `better-sidebar` and `my-tabs` nodes; without it, `shared("ui.style")` decides. |
 | Session label | The omp hook `~/.omp/agent/hooks/pre/herdr-session-label.js` writes `herdr.session=<id>` on the terminal, so Fork resumes that exact session. |
+| Space folder | A new tab starts in the shown space's base folder, else the machine's home; a new space starts in its machine's home, not in the focused terminal's folder. The space menu's **Change base folder…** picks a new base folder. When the first session of a space starts in a folder other than home, that folder is saved as the space's base folder. |
+| Pin | The Agents panel pin button and the row menu use the terminal's own `herdr.pinned`, so both stay in sync. |
+| Menus | Right-click menus use the app's default width and fit their height to the rows; no fixed box clips the last row. |
 
 ## The three styles
 
@@ -172,6 +175,7 @@ Warning: `install.sh` overwrites live mods. Run `export.sh` first if you edited 
 | `ctrl-alt-]` / `[` | Next or previous agent. |
 | `ctrl-alt-pagedown` / `pageup` | Next or previous space. |
 | `ctrl-alt-w` / `ctrl-alt-shift-w` | Close the tab or the pane. |
+| `ctrl-shift-t` / `ctrl-shift-n` | In the Orca layouts, start a new tab in the shown space's base folder, or a new space in the machine's home. |
 | right-click a tab | rename, settle, mark read/unread, move space, new, close |
 | right-click an agent row | open, fork, mark read/unread, pin, settle, close |
 

@@ -5,7 +5,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { home, focused as focusedNow, run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared, notify } from "herdr";
+import { home, focused as focusedNow, run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, shared, setShared, notify, pickFolder } from "herdr";
+import { baseFolder, setSpaceFolder } from "./space-folder.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 function place(s) {
@@ -18,6 +19,13 @@ const newSpaceArgs = () => {
   const m = spaces().find((x) => x.id === focusedNow()?.space)?.machine ?? null;
   return m ? { machine: m } : { machine: "", folder: home() };
 };
+
+// A new tab starts in its space's base folder, else this machine's home.
+function newTabArgs(spaceId) {
+  const s = spaces().find((x) => x.id === spaceId);
+  const folder = baseFolder(s);
+  return { ...(spaceId ? { space: spaceId } : {}), ...(folder ? { folder } : {}) };
+}
 
 // A space's checkout: "main" (a repo's own), "linked" (a worktree), or null.
 async function checkout(folder, on) {
@@ -74,7 +82,7 @@ function items(p, git) {
     case "tab":
       return [
         ...sessionBase(tg),
-        ["New tab", "tab.new", { space: tg.space }],
+        ["New tab", "tab.new", newTabArgs(tg.space)],
         // my-tabs checks it: the last tab of a worktree space removes the worktree instead.
         ["Close", `my-tabs.close-tab:${tg.id}`, {}],
       ];
@@ -92,6 +100,7 @@ function items(p, git) {
     case "space":
       return [
         ["Rename", "space.rename", { id: tg.id }],
+        ...(spaces().find((s) => s.id === tg.id && !s.machine) ? [["Change base folder…", "zz.space-folder", { space: tg.id }]] : []),
         ...(git ? [["Project settings…", "project-settings", { space: tg.id }]] : []),
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
         // hibernate mod: stop a space's programs (on this computer or another machine), or start them again.
@@ -266,7 +275,7 @@ function menuIcon(it) {
   const command = it[1];
   if (command === "hibernate") return `mods/hibernate/${it[2].action === "wake" ? "sun" : "moon"}.svg`;
   if (command === "zz.submenu") return "mods/workspace-chrome/arrow-right.svg";
-   const name = closes(it) ? "x" : command === "tab.settle" || command === "zz.unsettle-all" ? "archive" : command === "zz.fork" ? "git-branch" : command === "zz.move-space" ? "arrow-right" : command === "zz.toggle-unread" ? "circle-check" : command === "terminal.pin" ? "pin" : command === "pane.focus" ? "terminal" : command === "zz.rename" || command.endsWith(".rename") || command.startsWith("my-tabs.rename-tab") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "move-folder" ? "folder" : command === "note" ? "file-text" : command === "app.help" ? "terminal" : command === "app.theme" || command === "project-settings" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
+   const name = closes(it) ? "x" : command === "tab.settle" || command === "zz.unsettle-all" ? "archive" : command === "zz.fork" ? "git-branch" : command === "zz.move-space" ? "arrow-right" : command === "zz.toggle-unread" ? "circle-check" : command === "terminal.pin" ? "pin" : command === "pane.focus" ? "terminal" : command === "zz.rename" || command.endsWith(".rename") || command.startsWith("my-tabs.rename-tab") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "worktree" ? "git-branch" : command === "move-folder" || command === "zz.space-folder" ? "folder" : command === "note" ? "file-text" : command === "app.help" ? "terminal" : command === "app.theme" || command === "project-settings" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -312,9 +321,25 @@ export default class Menu extends View {
     }
     else if (it[1] === "note") openOverlay({ mod: "better-sidebar", kind: "dialog", width: 460, height: 290, props: { view: "note", space: it[2].space } });
     else if (it[1] === "zz.unsettle-all") for (const c of settledIn(it[2]?.space)) run("tab.unsettle", { id: c.id });
+    else if (it[1] === "zz.space-folder") {
+      const s = spaces().find((x) => x.id === it[2]?.space);
+      if (!s || s.machine) return;
+      void (async () => {
+        try {
+          const picked = await pickFolder({ prompt: `Base folder for ${s.name}` });
+          if (!picked) return;
+          await setSpaceFolder(s, picked);
+          notify({ title: "Base folder changed", body: picked, timeout: 2500 });
+        } catch (e) {
+          notify({ title: "Could not change the base folder", body: String(e?.message ?? e).slice(0, 140), level: "error" });
+        }
+      })();
+    }
     else if (it[1] === "zz.submenu") {
       const rows = it[2]?.items ?? [];
-      openOverlay({ mod: "my-menu", kind: "popup", width: 240, height: 28 + rows.length * 31, props: { tab: "sub", target: { items: rows, title: it[2]?.title } } });
+      // A popup fits its height to the rows and uses the app's default width,
+      // wide enough for every item; no fixed box to clip the last row.
+      openOverlay({ mod: "my-menu", kind: "popup", props: { tab: "sub", target: { items: rows, title: it[2]?.title } } });
     }
     // Rename runs here, not as a parameterised command: that is what used to error.
     else if (it[1] === "zz.rename") {
